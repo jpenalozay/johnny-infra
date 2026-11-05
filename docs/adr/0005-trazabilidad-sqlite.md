@@ -21,8 +21,10 @@ qué cambió) necesitan persistirse, con fechas, tiempos e inmutabilidad, sin su
      multi-área, que es **otra** capa (Postgres + pgvector, ADR-0001).
 2. **Event log append-only**: tabla `events` inmutable. Una corrección es un evento nuevo,
    no una edición (event sourcing).
-3. **Tamper-evident**: cada evento lleva `prev_hash` + `hash` encadenados, para detectar
-   manipulación sin confiar en el sistema.
+3. **Integridad de cadena (límite honesto)**: cada evento lleva `prev_hash` + `hash` encadenados.
+   Esto detecta **corrupción accidental** y ediciones sin recomputar la cadena; **NO resiste a un
+   actor con acceso de escritura al archivo** (puede recomputar toda la cadena). Para tamper-evidence
+   fuerte haría falta anclar el hash-head en git o firmarlo.
 4. La **matriz de trazabilidad** (`trazabilidad.md`) es **generada** por `scripts/trace.py`,
    nunca editada a mano. El check valida: sin dangling, sin requisito `approved`/`satisfied`
    sin diseño/test, sin ADR deprecado referenciado.

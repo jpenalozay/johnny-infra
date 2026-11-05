@@ -8,7 +8,7 @@
 ## 1. Qué se construyó (todo verificado en ejecución)
 
 ### 1.1 Sistema de documentación de ingeniería (docs-as-code)
-- Carpeta `/home/jlpy/Documents/otros/johnny-infra/`, ahora **repo git** (4 commits lógicos separados).
+- Carpeta `/home/jlpy/Documents/otros/johnny-infra/`, ahora **repo git** (commits lógicos separados por alcance).
 - Taxonomía ISO 42010 / IEEE 12207 / TOGAF (como inspiración): `00-solicitudes → 01-requisitos → 02-arquitectura → 03-diseno → 04-desarrollo → 05-procesos → 06-operaciones → 07-gobernanza` + `adr/`.
 - **7 ADRs** (0000 a 0006) en formato MADR con frontmatter YAML y estados canónicos.
 - Publicado en línea (red Tailscale, cifrada WireGuard): **`http://100.80.27.82:7000`** — sirve HTML estático buildado con MkDocs Material (verificado HTTP 200).
@@ -22,7 +22,7 @@
 
 ### 1.4 Agente de documentación (amarrado a DeepSeek)
 - `scripts/docs_agent.py`: `scan` (git status) → `analyze` (DeepSeek decide) → `propose`/`decide`. **Nunca auto-edita ni auto-commitea**.
-- **Funcionando solo**: el timer ya disparó, DeepSeek detectó un problema real (falta de `.gitignore`) y **pidió decisión por Telegram**.
+- **Alcance real (honesto):** detecta cambios y pide decisiones, pero *aún no propone ediciones concretas de contenido* — `snapshot()` envía solo nombres de archivo a DeepSeek, no los diffs. Es un **detector de cambios + solicitante de decisiones**, no un redactor de docs (ver §5).
 
 ### 1.5 Canal de alertas (preguntarte cuando hay que decidir)
 - `scripts/notify.py`: **Telegram** (Bot API, verificado "enviado") + **laptop** (`notify-send`, pendiente de `libnotify-bin`) + cola durable `pending/`.
@@ -51,7 +51,7 @@ Se decidió **SQLite** (no Postgres) para trazabilidad/auditoría, con razonamie
 1. **Cadena completa trazable**: de la solicitud literal del usuario ("pido X por Telegram") al código, sin requisitos sueltos.
 2. **La trazabilidad es un subproducto**, no un artefacto manual que se desincroniza — se genera con `trace.py`.
 3. **Auditoría a prueba de manipulación** (hash encadenado), no un log que cualquiera puede borrar.
-4. **El agente ya vive**: detecta problemas y **te pregunta por Telegram** antes de tocar nada.
+4. **El agente ya detecta cambios y pregunta por Telegram** antes de tocar nada (aunque no redacta docs aún — ver §1.4).
 5. **Todo sigue el patrón on/off** que ya usabas — un solo control manda el stack entero.
 6. **$0 recurrente y open source OSI** en cada pieza (sin SaaS, sin licencias fuente-disponible trampa).
 
@@ -74,15 +74,36 @@ El salto de fondo: de **"asistente que responde"** a **"sistema con proceso de i
 ## 5. Qué NO está terminado (honestidad — no exagerar)
 
 1. **`trace.py` detecta referencias, no satisfacción**: confirma que un requisito está *amarrado* (tiene test/diseño), no que el código lo *cumple* de verdad — eso requiere tests de aceptación.
-2. **La alerta de laptop** cae a `pending/` hasta instalar `libnotify-bin` (necesita sudo, diferido).
-3. **El helper de escritura del event log** no está integrado en el flujo del agente de runtime (el `audit.py` funciona standalone, falta engancharlo a cada acción del agente).
-4. **Las fases de memoria** (grafo/vector/caché) están *decididas* en ADRs pero **no implementadas** — son las fases 2-5 del análisis.
-5. **Límite conocido de SDD a un solo dev**: la "revisión humana en cada gate" se redujo a **un solo gate real** (décimo hombre), no cinco.
-6. **El repo no tiene CI** conectado a un runner real: `trace.py` corre manual o por timer, no como gate de PR en un servidor CI.
+2. **El agente no redacta docs todavía**: solo ve nombres de archivo, no contenido ni diffs. Falta alimentar `snapshot()` con los diffs reales para que pueda proponer ediciones.
+3. **Sin validación de schema en la salida de DeepSeek** (`parse_action` acepta JSON sin chequear): una respuesta adversarial podría llegar a Telegram. Falta un gate anti prompt-injection real.
+4. **El hash encadenado resiste corrupción accidental, no un atacante con acceso de escritura al archivo** (puede recomputar toda la cadena). Para tamper-evidence real haría falta anclar el hash en git o firmarlo.
+5. **La alerta de laptop** cae a `pending/` hasta instalar `libnotify-bin` (necesita sudo, diferido).
+6. **Las fases de memoria** (grafo/vector/caché) están *decididas* en ADRs pero **no implementadas** — son las fases 2-5 del análisis.
+7. **MkDocs Material es un interim**: el `mkdocs.yml` usa `theme: material`, pero ADR-0002 decidió **Starlight** (Material está en mantenimiento). Migrar a Starlight está pendiente.
+8. **El repo no tiene CI** conectado a un runner real: `trace.py` corre manual o por timer, no como gate de PR en un servidor CI.
 
 ---
 
-## 6. Estado de los servicios (verificado)
+## 6. Revisión del décimo hombre (LLM premium independiente)
+
+La auditoría adversarial encontró y **se corrigieron**:
+
+| Hallazgo | Corrección |
+|---|---|
+| **Bug crítico**: `trace.py` leía la matriz generada como fuente y el check evaluaba todo como `draft`, silenciando el control de calidad | `collect_requisitos` ahora lee SOLO `requisitos.md`; test de regresión añadido |
+| **TOCTOU** en `audit.append()` (dos escritores corrompen la cadena) | `BEGIN IMMEDIATE` en una sola transacción |
+| **Requisito fantasma** `REQ-XXX-01` auto-perpetuado | placeholder no matcheable + fuente única |
+| `trace.py` mutaba el repo al validar | modo `--check` (solo lectura) |
+| Código muerto `find_test_refs()` | eliminado |
+| Semántica de estado confusa (`approved` exigía test) | `approved`→requiere diseño; `satisfied`→requiere test |
+
+**Pendiente aceptado (documentado, no oculto):** el agente no redacta docs, el hash no resiste atacante con acceso al archivo, y falta validación anti-injection en la salida de DeepSeek.
+
+**Veredicto del revisor:** la base documental y de decisiones es sólida; la capa ejecutable tenía un bug crítico que silenciaba el control de calidad, ya corregido. El informe anterior **exageraba** la operatividad del agente y daba por bueno un "0 violaciones" que era un artefacto del bug.
+
+---
+
+## 7. Estado de los servicios (verificado)
 
 | Servicio | Puerto | Estado |
 |---|---|---|
@@ -93,7 +114,7 @@ El salto de fondo: de **"asistente que responde"** a **"sistema con proceso de i
 
 ---
 
-## 7. Riesgos pendientes (lo que el décimo hombre debe vigilar)
+## 8. Riesgos pendientes (lo que queda por vigilar)
 
 1. **Fuga de datos a la nube** (DeepSeek): la política de no-envío está documentada pero el *gate de sanitización* aún no está codificado.
 2. **Sobre-ingeniería**: se construyó proceso para un solo dev; hay que medir que el overhead no supere el valor.
@@ -102,7 +123,7 @@ El salto de fondo: de **"asistente que responde"** a **"sistema con proceso de i
 
 ---
 
-## 8. Conclusión
+## 9. Conclusión
 
 Se pasó de un asistente de voz a un **sistema con base de ingeniería**: documentación versionada y publicada, trazabilidad automatizada, auditoría inmutable, un agente de documentación que ya opera y pregunta antes de decidir, y un control de calidad adversarial (décimo hombre) instituido como proceso. Todo verificable, todo open source, todo local.
 
