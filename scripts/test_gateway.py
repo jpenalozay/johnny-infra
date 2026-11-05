@@ -12,9 +12,10 @@ No dependen de un servidor corriendo: se prueba la lógica de autorización + el
 """
 from __future__ import annotations
 
+import sys
+import time
 import unittest
 from pathlib import Path
-import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -44,28 +45,48 @@ class TestPDP(unittest.TestCase):
 
 
 class TestJWT(unittest.TestCase):
+    SECRET = "test-secret-con-mas-de-32-bytes-para-validacion"
+
     def test_emitir_y_decodificar(self):
-        tok = gateway.emitir_token("emp-mkt", secret="test-secret")
+        tok = gateway.emitir_token("emp-mkt", secret=self.SECRET)
         import jwt as _jwt
-        payload = _jwt.decode(tok, "test-secret", algorithms=["HS256"])
+        payload = _jwt.decode(tok, self.SECRET, algorithms=["HS256"])
         self.assertEqual(payload["sub"], "emp-mkt")
 
     def test_token_invalido_rechazado(self):
         import jwt as _jwt
         with self.assertRaises(_jwt.InvalidTokenError):
-            _jwt.decode("basura", "test-secret", algorithms=["HS256"])
+            _jwt.decode("basura", self.SECRET, algorithms=["HS256"])
+
+    def test_token_sin_exp_rechazado(self):
+        """Un token sin 'exp' debe ser rechazado (fail-closed ante sesión eterna)."""
+        import jwt as _jwt
+        tok = _jwt.encode({"sub": "emp-mkt", "iat": int(time.time())},
+                          self.SECRET, algorithm="HS256")
+        with self.assertRaises(_jwt.MissingRequiredClaimError):
+            _jwt.decode(tok, self.SECRET, algorithms=["HS256"],
+                        options={"require": ["exp", "iat"]})
+
+    def test_secreto_corto_rechazado(self):
+        """Un secreto <32 bytes no debe servir (evita claves débiles)."""
+        gateway.GATEWAY_SECRET = "corto"
+        from fastapi.testclient import TestClient
+        client = TestClient(gateway.app)
+        r = client.post("/v1/search", json={"query": "x"},
+                        headers={"Authorization": "Bearer x"})
+        self.assertEqual(r.status_code, 500)
 
 
 class TestAutorizacionGateway(unittest.TestCase):
     """Testea la lógica de scope-injector sin levantar el server (vía TestClient)."""
     def setUp(self):
         from fastapi.testclient import TestClient
-        # secreto fijo para tests deterministas
-        gateway.GATEWAY_SECRET = "test-secret"
+        # secreto fijo >=32 bytes para tests deterministas
+        gateway.GATEWAY_SECRET = "test-secret-con-mas-de-32-bytes-para-validacion"
         self.client = TestClient(gateway.app)
 
     def _tok(self, sub):
-        return gateway.emitir_token(sub, secret="test-secret")
+        return gateway.emitir_token(sub, secret="test-secret-con-mas-de-32-bytes-para-validacion")
 
     def test_sin_token_401(self):
         r = self.client.post("/v1/search", json={"query": "x"})

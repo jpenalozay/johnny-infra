@@ -127,10 +127,11 @@ def _rows(c: QdrantClient, project_id: str):
         })
 
     for r in con.execute("SELECT id, tipo, seccion, contenido FROM documentos"):
-        # ref canónico: doc-<id> (no el tipo) → UUID estable y único entre documentos del mismo tipo
+        # ref canónico: doc-<id>. area_ids SOLO por su tipo específico (sin tag global 'docs',
+        # que convertiría 'docs' en lectura global — hallazgo décimo hombre P1).
         rows.append({
             "texto": f"[{r['tipo']}] {r['seccion'] or ''}: {r['contenido'][:800]}",
-            "payload": {"project_id": project_id, "area_ids": [r["tipo"], "docs"],
+            "payload": {"project_id": project_id, "area_ids": [r["tipo"]],
                         "tipo": "documento", "estado": None, "ref": f"doc-{r['id']}"},
         })
 
