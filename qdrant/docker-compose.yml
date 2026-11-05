@@ -11,10 +11,11 @@ services:
       - "127.0.0.1:6334:6334"   # gRPC (solo loopback)
     volumes:
       - qdrant_storage:/qdrant/storage
+    env_file:
+      - .env          # contiene QDRANT__SERVICE__API_KEY (gitignored) — nombre exacto que Qdrant lee
     environment:
       # sin API key de embeddings: los embeddings se generan local (fastembed)
       QDRANT__TELEMETRY_DISABLED: "true"
-      QDRANT__SERVICE__API_KEY: "${QDRANT_API_KEY:-cambia-esta-clave}"
 
 volumes:
   qdrant_storage:

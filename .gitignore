@@ -13,3 +13,7 @@ snapshots/
 pending/
 __pycache__/
 *.pyc
+
+# secretos / entorno (nunca versionar claves)
+.env
+qdrant/.env
