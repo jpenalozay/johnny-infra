@@ -18,6 +18,8 @@
 - [ ] **`cli.py` no debe tragar excepciones de auditoría** (`except Exception: pass`) —
       si `trace.db` falla, la mutación se aplica sin registro y sin señal. Cambiar por
       log + alerta (no bloquear, pero sí reportar).
+- [ ] Reconciliar deriva auditoría↔estado: verificación que compare acciones `link` del
+      event log contra tablas `requisito_*` y alerte si divergen.
 
 ### 2. Tests (cobertura)
 
@@ -43,33 +45,29 @@
 - [ ] **Mover chat ID de Telegram a variable de entorno** (hoy hardcodeado en `notify.py`),
       filtro PII del operador en git.
 - [ ] Docs: revisar `texto_literal`/historico del operador en git (PII).
+- [ ] **Rate-limiting** en `/v1/search` del gateway (evita amplificar explotación).
+- [ ] **Logs de auditoría por `sub`** en el gateway (quién/qué área/qué query).
+- [ ] **`control_access.json` a modo 600** (hoy 664, expone mapa de identidades/roles).
+- [ ] **Systemd unit / compose service para el gateway** (inyectar `GATEWAY_JWT_SECRET` por
+      EnvironmentFile; hoy se arranca a mano, sin forma canónica de producción).
 
-### 5. Capa vectorial / memoria (Qdrant — en curso)
+### 5. Capa vectorial / memoria (Qdrant)
 
 - [x] Qdrant levantado y asegurado (loopback + API key).
 - [x] Colección de memoria transversal con embeddings fastembed/ONNX (sin torch, 384-dim).
 - [x] Particionado por payload (`project_id` + `area_ids[]` + `tipo` + `estado` + `ref`) + índices keyword.
-- [x] Scope disciplinar: toda consulta exige `--project` (`--area` calificada); sin scope → rechazo.
+- [x] Scope compuesto (`--project` obligatorio; `--area` calificada), sin leakage.
 - [x] Ingestión de `state.db` completo (38 documentos reales indexados, idempotente).
 - [x] Correcciones décimo hombre: ref canónico, índice area_ids, score_threshold, imagen pineada v1.20.0.
 - [ ] Sincronización automática `state.db` → Qdrant (re-ingesta al cambiar la BD, vía docs_agent/timer).
 - [ ] (Opcional) híbrido dense+sparse (BM25) para Recall@100 en español con morfología rica.
-- [ ] Enforcement real de tenant si crece a multiusuario: colecciones separadas o proxy (ADR-0009 lo documenta como límite honesto).
-
-### 8. Aislamiento + identidad multicanál (destino multi-usuario — ADR-0010, diseñado)
-
-- [x] `memoria-gateway` (`scripts/gateway.py`, FastAPI + JWT) como único punto de entrada, con PDP + scope-injector (fail-closed).
-- [x] PDP local (`scripts/pdp.py`): identidad/áreas/proyectos en `control_access.json` (Fase 1, sin IdP aún).
-- [x] Tests de aislamiento enforcing (`scripts/test_gateway.py`, 11 tests): 401 sin token, 403 cruce de tenant, fail-closed, no-leakage end-to-end.
-- [ ] IdP **Authentik** self-hosted como única fuente de identidad (OIDC/OAuth2) — Fase 2.
-- [ ] Esquema `persona`/`area`(multi)/`rol`/`permiso` + `CHANNEL_LINK` (Telegram/WhatsApp/app/CLI → principal).
-- [ ] Pairing de canales débiles (Telegram/WhatsApp) vía OTP fuera-de-banda desde el canal fuerte (app/CLI).
-- [ ] Fase 2: migrar la frontera a pgvector + RLS (`FORCE ROW LEVEL SECURITY`) en Postgres dedicado.
-- [ ] Auditoría de acceso por canal (quién/área/query), reusando el patrón hash encadenado de trace.db.
+- [ ] (Opcional) evaluar re-ranker multilingüe (cross-encoder) para orden fino en español.
 
 ### 6. Documentación / portal
 
 - [ ] Migrar motor de docs a **Starlight** (ADR-0002 lo decidió; hoy usa MkDocs Material, interim).
+- [ ] **Reconciliar nombres de ADR en el nav de MkDocs** — los slugs del nav (`adr/0001-stack-agntico.md`)
+      no coinciden con los nombres reales de archivo (con acentos/guiones); el build emite warnings.
 - [ ] OpenProject (portal PM, ADR-0003) — evaluación de despliegue cuando crezca a multi-proyecto.
 
 ### 7. Proceso / operaciones
@@ -77,6 +75,26 @@
 - [ ] Documentar el ciclo completo ETL → CLI → reify en `05-procesos` (hoy el `reify` no
       incluye el paso ETL; hay que dejarlo explícito).
 - [ ] CI/runner: enganchar `trace_db.py` como gate de PR (hoy corre manual/timer, no como gate).
+
+### 8. Aislamiento + identidad multicanál (destino multi-usuario — ADR-0010)
+
+- [x] `memoria-gateway` (`scripts/gateway.py`, FastAPI + JWT) como único punto de entrada, con PDP + scope-injector (fail-closed).
+- [x] PDP local (`scripts/pdp.py`): identidad/áreas/proyectos en `control_access.json` (Fase 1).
+- [x] Tests de aislamiento enforcing (`scripts/test_gateway.py`, 13 tests).
+- [x] Secreto JWT de entorno (sin hardcode), exigir `exp`+`iat`, quitar tag global `docs`.
+- [ ] IdP **Authentik** self-hosted como única fuente de identidad (OIDC/OAuth2) — Fase 2.
+- [ ] Esquema `persona`/`area`(multi)/`rol`/`permiso` + `CHANNEL_LINK` (Telegram/WhatsApp/app/CLI → principal).
+- [ ] Pairing de canales débiles (Telegram/WhatsApp) vía OTP fuera-de-banda desde el canal fuerte (app/CLI).
+- [ ] Fase 2: migrar la frontera a pgvector + RLS (`FORCE ROW LEVEL SECURITY`) en Postgres dedicado.
+- [ ] Auditoría de acceso por canal (quién/área/query), reusando el patrón hash encadenado de trace.db.
+
+### 9. Memoria de grafos (por decidir — ver análisis SOTA, esta sesión)
+
+- [ ] Definir el motor de grafo (SOTA con RBAC/restricciones por rol/área) — pendiente del
+      informe de esta sesión.
+- [ ] Modelar cómo el grafo (relaciones/entidades) + vectorial (similitud) trabajan en conjunto
+      para la memoria con multi-usuario/multi-rol.
+- [ ] Implementar la capa de grafo con control de acceso por rol/área alineado al PDP.
 
 ---
 
