@@ -56,6 +56,15 @@
 - [ ] (Opcional) híbrido dense+sparse (BM25) para Recall@100 en español con morfología rica.
 - [ ] Enforcement real de tenant si crece a multiusuario: colecciones separadas o proxy (ADR-0009 lo documenta como límite honesto).
 
+### 8. Aislamiento + identidad multicanál (destino multi-usuario — ADR-0010, diseñado)
+
+- [ ] `memoria-gateway` (FastAPI + JWT) como único punto de entrada a Qdrant, con PDP + scope-injector (fail-closed).
+- [ ] IdP **Authentik** self-hosted como única fuente de identidad (OIDC/OAuth2).
+- [ ] Esquema `persona`/`area`(multi)/`rol`/`permiso` + `CHANNEL_LINK` (Telegram/WhatsApp/app/CLI → principal).
+- [ ] Pairing de canales débiles (Telegram/WhatsApp) vía OTP fuera-de-banda desde el canal fuerte (app/CLI).
+- [ ] Fase 2: migrar la frontera a pgvector + RLS (`FORCE ROW LEVEL SECURITY`) en Postgres dedicado.
+- [ ] Auditoría de acceso por canal (quién/área/query), reusando el patrón hash encadenado de trace.db.
+
 ### 6. Documentación / portal
 
 - [ ] Migrar motor de docs a **Starlight** (ADR-0002 lo decidió; hoy usa MkDocs Material, interim).
