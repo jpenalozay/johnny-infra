@@ -37,6 +37,21 @@ def conn() -> sqlite3.Connection:
     return c
 
 
+def _log(c: sqlite3.Connection, nivel: str, actor: str, evento: str, detalle: str = "") -> None:
+    c.execute("INSERT INTO logs(nivel,actor,evento,detalle) VALUES(?,?,?,?)",
+              (nivel, actor, evento, detalle))
+
+
+def _audit(actor: str, action: str, entity: str, detail: str = "") -> None:
+    """Registra el evento en trace.db (auditoría append-only)."""
+    import audit
+    try:
+        audit.append(actor, action, "REQ" if entity.startswith("REQ-") else "STATE",
+                     entity, detail)
+    except Exception:
+        pass  # la auditoría no debe bloquear la mutación del estado
+
+
 def req_set(rid: str, nuevo: str) -> None:
     if nuevo not in STATES:
         print(f"estado inválido: {nuevo} (válidos: {sorted(STATES)})")
@@ -62,7 +77,9 @@ def req_set(rid: str, nuevo: str) -> None:
             print(f"no se puede pasar a satisfied: {rid} no tiene test (usa req-link-test primero)")
             sys.exit(1)
     c.execute("UPDATE requisitos SET estado=? WHERE id=?", (nuevo, rid))
+    _log(c, "info", "cli", f"requisito {rid} estado {actual}->{nuevo}")
     c.commit()
+    _audit("cli", "req-set", rid, f"{actual}->{nuevo}")
     print(f"{rid}: {actual} -> {nuevo}")
 
 
@@ -73,8 +90,11 @@ def link(rid: str, table: str, col: str, valor: str) -> None:
         print(f"requisito inexistente: {rid}")
         sys.exit(1)
     c.execute(f"INSERT OR REPLACE INTO {table} (requisito_id, {col}) VALUES(?,?)", (rid, valor))
+    _log(c, "info", "cli", f"enlace {table}#{rid} = {valor}")
     c.commit()
+    _audit("cli", "link", rid, f"{table}:{valor}")
     print(f"{rid} -> {table}.{col} = {valor}")
+    c.close()
 
 
 def link_adr(rid: str, adr_id: str) -> None:
@@ -82,11 +102,16 @@ def link_adr(rid: str, adr_id: str) -> None:
     if not c.execute("SELECT id FROM adrs WHERE id=?", (adr_id,)).fetchone():
         print(f"ADR inexistente: {adr_id}")
         sys.exit(1)
-    link(rid, "requisito_adr", "adr_id", adr_id)
-    # también actualizar requisitos.adr_id
+    if not c.execute("SELECT id FROM requisitos WHERE id=?", (rid,)).fetchone():
+        print(f"requisito inexistente: {rid}")
+        sys.exit(1)
+    c.execute("INSERT OR REPLACE INTO requisito_adr(requisito_id, adr_id) VALUES(?,?)", (rid, adr_id))
     c.execute("UPDATE requisitos SET adr_id=? WHERE id=?", (adr_id, rid))
+    _log(c, "info", "cli", f"requisito {rid} -> ADR {adr_id}")
     c.commit()
+    _audit("cli", "link-adr", rid, adr_id)
     print(f"{rid} -> ADR {adr_id}")
+    c.close()
 
 
 def reify() -> None:

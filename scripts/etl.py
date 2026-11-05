@@ -142,6 +142,40 @@ def load_documentos(c) -> int:
     return n
 
 
+def load_trazabilidad(c) -> int:
+    """Puebla requisito_adr con el mapeo canónico dominio→ADR (de las decisiones ADR-0001..0008).
+
+    Los cuerpos de los ADR no citan REQ-ids; la relación correcta es semántica:
+    cada dominio de requisito es decidido por un ADR concreto.
+    """
+    # dominio de requisito -> ADR que lo decide (mapeo canónico, mantenido aquí)
+    DOMINIO_ADR = {
+        "SEC": "ADR-0001",   # control de acceso: stack
+        "MEM": "ADR-0001",   # memoria: stack
+        "INT": "ADR-0001",   # no-envío-a-nube: stack + ADR-0006
+        "FEAT": "ADR-0004",  # flujo de feature: método de trabajo
+        "GOV": "ADR-0004",   # gobernanza/décimo hombre: método
+        "NF": "ADR-0001",    # no funcionales: stack
+    }
+    n = 0
+    reqs = c.execute("SELECT id, dominio FROM requisitos").fetchall()
+    for rid, dominio in reqs:
+        adr = DOMINIO_ADR.get(dominio)
+        if not adr:
+            continue
+        if c.execute("SELECT 1 FROM adrs WHERE id=?", (adr,)).fetchone():
+            c.execute(
+                "INSERT OR IGNORE INTO requisito_adr(requisito_id, adr_id) VALUES(?,?)",
+                (rid, adr),
+            )
+            c.execute(
+                "UPDATE requisitos SET adr_id=COALESCE(adr_id, ?) WHERE id=?",
+                (adr, rid),
+            )
+            n += 1
+    return n
+
+
 def main() -> int:
     c = conn()
     load_schema(c)
@@ -149,6 +183,7 @@ def main() -> int:
     n_req, _ = load_requisitos(c)
     n_adr = load_adrs(c)
     n_doc = load_documentos(c)
+    n_traz = load_trazabilidad(c)
     c.commit()
 
     # verificación
@@ -158,8 +193,9 @@ def main() -> int:
         "requisitos": c2.execute("SELECT COUNT(*) FROM requisitos").fetchone()[0],
         "adrs": c2.execute("SELECT COUNT(*) FROM adrs").fetchone()[0],
         "documentos": c2.execute("SELECT COUNT(*) FROM documentos").fetchone()[0],
+        "requisito_adr": c2.execute("SELECT COUNT(*) FROM requisito_adr").fetchone()[0],
     }
-    print(f"ETL: parseados SOL={n_sol} REQ={n_req} ADR={n_adr} DOC={n_doc}")
+    print(f"ETL: parseados SOL={n_sol} REQ={n_req} ADR={n_adr} DOC={n_doc} TRAZ={n_traz}")
     print(f"BD:   cargados  {counts}")
     print(f"Fidelidad: {'OK' if (n_req, n_adr) == (counts['requisitos'], counts['adrs']) else 'DESCUADRE'}")
     return 0
