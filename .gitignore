@@ -1,8 +1,13 @@
 # artefactos generados / derivados (no versionar)
 site/
+generated/
 trace.db
 trace.db-wal
 trace.db-shm
+state.db
+state.db-wal
+state.db-shm
+snapshots/
 
 # cola de alertas y temporales
 pending/
