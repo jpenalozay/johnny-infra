@@ -1,0 +1,25 @@
+# llms.txt — índice para agentes LLM
+
+> Convención `llms.txt` (estándar 2026). Este archivo es el punto de entrada
+> token-eficiente para agentes (Hermes, Cursor, Claude Code, agentes de CI).
+> Un agente lee esto PRIMERO, no los documentos completos.
+
+## Johnny — Plataforma agéntica self-hosted
+
+Stack de agentes por proyecto/negocio/área con memoria (grafo+vector+caché+LLM),
+control de acceso por área y LLM local. Todo open source y self-hosted.
+
+### Documentos clave
+
+- [Requisitos](./01-requisitos/requisitos.md): requisitos funcionales y no funcionales
+- [Arquitectura](./02-arquitectura/arquitectura.md): descripción de arquitectura (ISO 42010)
+- [Decisiones](./adr/): Architecture Decision Records (MADR)
+- [Análisis del stack](./STACK_AGENTICO_ANALISIS.md): análisis consolidado + revisión décimo hombre
+
+### Reglas para agentes
+
+1. Lee siempre `adr/` antes de proponer cambios de arquitectura: una decisión ya tomada no se re-deriva.
+2. Toda decisión nueva de arquitectura DEBE generar un ADR (ver `templates/adr.md`), no solo un cambio de código.
+3. Los diagramas C4 (Mermaid) están **inline** en `02-arquitectura/arquitectura.md`; actualízalos junto con el código.
+4. No inventes dependencias de borrado: usa las fuentes de verdad de `adr/` y `02-arquitectura/`.
+5. El idioma de la documentación es español; los identificadores/commands no se traducen.
