@@ -9,7 +9,7 @@ Un documento de diseño describe **cómo** se resuelve un componente (no el *qu�
 
 ```markdown
 ## Componente: <nombre>
-- **Atiende:** REQ-XXX-01
+- **Atiende:** REQ-<dominio>-<n>
 - **Decidido en:** ADR-NNNN
 - **Interfaces:** entrada / salida
 - **Datos:** qué persiste, con qué scope (area_ids)

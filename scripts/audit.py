@@ -57,6 +57,7 @@ def _hash(prev_hash, ts, actor, action, entity_type, entity_id, detail) -> str:
 def append(actor: str, action: str, entity_type: str, entity_id: str, detail: str = "") -> int:
     """Escribe un evento inmutable y devuelve su id."""
     c = _conn()
+    c.execute("BEGIN IMMEDIATE")  # cierra el TOCTOU: leer hash e insertar en una sola transacción
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     last = c.execute("SELECT hash FROM events ORDER BY id DESC LIMIT 1").fetchone()
     prev = last[0] if last else None

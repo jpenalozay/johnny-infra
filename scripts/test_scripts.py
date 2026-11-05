@@ -75,6 +75,17 @@ class TestTrace(unittest.TestCase):
                     dangling.append(m.group(1))
         self.assertIn("REQ-SEC-99", dangling)
 
+    def test_estado_se_lee_solo_de_requisitos_md(self):
+        """Regresión: la matriz generada NO debe pisar el estado de la fuente."""
+        contenido = {
+            "01-requisitos/requisitos.md": "- **REQ-SEC-01** — X (Must) `approved`\n",
+            # matriz generada con el mismo REQ en estado draft (no debe ganar)
+            "01-requisitos/trazabilidad.md": "| REQ-SEC-01 | SOL-001 | ADR-0001 | draft | - | - |\n",
+        }
+        reqs = trace.collect_requisitos(contenido)
+        self.assertEqual(reqs["REQ-SEC-01"]["state"], "approved",
+                         "el estado debe leerse SOLO de requisitos.md, no de la matriz generada")
+
 
 class TestDocsAgentSmoke(unittest.TestCase):
     """Verifica que los scripts corren sin error de importación/CLI."""

@@ -29,8 +29,9 @@ SOL_RE = re.compile(r"\b(SOL-\d+)\b")
 STATE_RE = re.compile(r"`(draft|approved|satisfied|deprecated)`")
 
 ADMITTED_STATES = {"draft", "approved", "satisfied", "deprecated"}
-# Estados que no pueden quedar sin amarre (test/diseño)
-MUST_BE_BOUND = {"approved", "satisfied"}
+# Semántica de estados: `approved` requiere diseño; `satisfied` requiere diseño + test.
+MUST_HAVE_DESIGN = {"approved", "satisfied"}
+MUST_HAVE_TEST = {"satisfied"}
 
 
 def read_all_docs() -> dict[str, str]:
@@ -49,8 +50,8 @@ def collect_requisitos(contenido: dict[str, str]) -> dict[str, dict]:
     """
     reqs: dict[str, dict] = {}
     for rel, text in contenido.items():
-        # la única fuente de DEFINICIÓN de requisitos es 01-requisitos/
-        if not rel.startswith("01-requisitos/"):
+        # la ÚNICA fuente de definición es requisitos.md (trazabilidad.md es derivada)
+        if rel != "01-requisitos/requisitos.md":
             continue
         for line in text.splitlines():
             m = REQ_RE.search(line)
@@ -93,13 +94,7 @@ def find_references(contenido: dict[str, str], rid: str) -> list[str]:
     return refs
 
 
-def find_test_refs(contenido: dict[str, str], rid: str) -> list[str]:
-    """Referencias en archivos que parecen test/código (heurística por nombre)."""
-    return [r for r in find_references(contenido, rid)
-            if any(k in r.lower() for k in ("test", "spec", "desarrollo", "design"))]
-
-
-def main() -> int:
+def main(check_only: bool = False) -> int:
     contenido = read_all_docs()
     reqs = collect_requisitos(contenido)
     adr_states = collect_adr_states(contenido)
@@ -117,11 +112,10 @@ def main() -> int:
 
         rows.append((rid, sol, adr, state, design, tests))
 
-        if state in MUST_BE_BOUND:
-            if not design:
-                violations.append(f"{rid} ({state}) sin referencia a diseño -> FAIL")
-            if not tests:
-                violations.append(f"{rid} ({state}) sin referencia a test -> FAIL")
+        if state in MUST_HAVE_DESIGN and not design:
+            violations.append(f"{rid} ({state}) sin diseño -> FAIL")
+        if state in MUST_HAVE_TEST and not tests:
+            violations.append(f"{rid} ({state}) sin test -> FAIL")
         if adr.startswith("ADR-") and adr_states.get(adr) in ("deprecated", "superseded"):
             violations.append(f"{rid} apunta a {adr} ({adr_states.get(adr)}) -> FAIL")
 
@@ -132,8 +126,9 @@ def main() -> int:
             if m.group(1) not in known:
                 violations.append(f"Dangling REQ {m.group(1)} en {rel}")
 
-    # escribir matriz generada
-    _write_matrix(rows)
+    # escribir matriz generada (solo si no es check)
+    if not check_only:
+        _write_matrix(rows)
     print(f"Validados {len(reqs)} requisitos.")
 
     if violations:
@@ -176,5 +171,7 @@ def impact(rid: str) -> None:
 if __name__ == "__main__":
     if len(sys.argv) >= 3 and sys.argv[1] == "--impact":
         impact(sys.argv[2])
+    elif len(sys.argv) >= 2 and sys.argv[1] == "--check":
+        raise SystemExit(main(check_only=True))
     else:
         raise SystemExit(main())
