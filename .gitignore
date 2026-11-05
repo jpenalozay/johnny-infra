@@ -17,3 +17,4 @@ __pycache__/
 # secretos / entorno (nunca versionar claves)
 .env
 qdrant/.env
+control_access.json

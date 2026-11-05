@@ -58,8 +58,10 @@
 
 ### 8. Aislamiento + identidad multicanál (destino multi-usuario — ADR-0010, diseñado)
 
-- [ ] `memoria-gateway` (FastAPI + JWT) como único punto de entrada a Qdrant, con PDP + scope-injector (fail-closed).
-- [ ] IdP **Authentik** self-hosted como única fuente de identidad (OIDC/OAuth2).
+- [x] `memoria-gateway` (`scripts/gateway.py`, FastAPI + JWT) como único punto de entrada, con PDP + scope-injector (fail-closed).
+- [x] PDP local (`scripts/pdp.py`): identidad/áreas/proyectos en `control_access.json` (Fase 1, sin IdP aún).
+- [x] Tests de aislamiento enforcing (`scripts/test_gateway.py`, 11 tests): 401 sin token, 403 cruce de tenant, fail-closed, no-leakage end-to-end.
+- [ ] IdP **Authentik** self-hosted como única fuente de identidad (OIDC/OAuth2) — Fase 2.
 - [ ] Esquema `persona`/`area`(multi)/`rol`/`permiso` + `CHANNEL_LINK` (Telegram/WhatsApp/app/CLI → principal).
 - [ ] Pairing de canales débiles (Telegram/WhatsApp) vía OTP fuera-de-banda desde el canal fuerte (app/CLI).
 - [ ] Fase 2: migrar la frontera a pgvector + RLS (`FORCE ROW LEVEL SECURITY`) en Postgres dedicado.
