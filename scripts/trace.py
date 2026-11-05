@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
-"""trace.py — check de trazabilidad para Johnny.
+"""trace.py — DEPRECADO (legacy tautológico).
 
-Genera la matriz de trazabilidad (REQ → SOL → ADR → diseño → test) y valida:
-  1. Ningún REQ en estado approved/satisfied sin referencia a diseño o test -> FAIL
-  2. Referencia a REQ/ADR inexistente (dangling) -> FAIL
-  3. REQ que apunta a un ADR deprecated/superseded -> FAIL
-  4. REQ en estado draft -> permitido (legítimamente "sin amarre")
+Reemplazado por trace_db.py, que valida contra state.db (BD), no contra la
+proyección .md (tautológico: la matriz trazabilidad.md era generada, así que
+siempre coincidía consigo misma). MANTENER solo como referencia histórica;
+la única validación de trazabilidad vigente es trace_db.py.
 
-La matriz se ESCRIBE en docs/01-requisitos/trazabilidad.md (generada, no manual).
-Salida: exit 0 si pasa, exit 1 si hay violaciones.
-
-Uso:
-    python3 scripts/trace.py            # valida + regenera la matriz
-    python3 scripts/trace.py --impact REQ-SEC-01   # impact assessment (TOGAF destilado)
+(Histórico: generaba la matriz REQ → SOL → ADR → diseño → test y validaba dangling,
+estados, ADR deprecated. La matriz se escribía en docs/01-requisitos/trazabilidad.md.)
 """
+
 from __future__ import annotations
 
 import re

@@ -1,0 +1,20 @@
+# Qdrant local — memoria/observación transversal (ADR-0008)
+# Local-only, no sale a la nube. Sirve a todos los proyectos + doc + marketing.
+# Seguridad: bind a loopback (no 0.0.0.0) para que nadie de la LAN pueda leer el índice.
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: qdrant-local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333"   # REST (solo loopback)
+      - "127.0.0.1:6334:6334"   # gRPC (solo loopback)
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    environment:
+      # sin API key de embeddings: los embeddings se generan local (fastembed)
+      QDRANT__TELEMETRY_DISABLED: "true"
+      QDRANT__SERVICE__API_KEY: "${QDRANT_API_KEY:-cambia-esta-clave}"
+
+volumes:
+  qdrant_storage:

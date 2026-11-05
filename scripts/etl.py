@@ -15,7 +15,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DOCS = ROOT / "docs"
+# ETL lee de la SNAPSHOT congelada (corpus original), NO de docs/ que es la
+# proyección que generate.py reescribe. Rompe la circularidad input=output.
+DOCS = ROOT / "snapshots" / "v0.1-docs-as-code" / "docs"
 DB = ROOT / "state.db"
 
 REQ_RE = re.compile(r"\*\*(REQ-[A-Z]+-\d+)\*\*")
@@ -177,6 +179,20 @@ def load_trazabilidad(c) -> int:
 
 
 def main() -> int:
+    # Guard contra la deriva auditoría↔estado: el ETL es migración ÚNICA.
+    # Re-ejecutarlo resetea state.db y borra enlaces que trace.db conserva.
+    # Solo con --force se permite reconstruir desde la snapshot.
+    if DB.exists() and "--force" not in sys.argv:
+        print("ERROR: state.db ya existe. El ETL es migración única (F1); "
+              "re-ejecutarlo resetea enlaces y rompe la trazabilidad. "
+              "Usa --force SOLO para reconstruir desde la snapshot congelada.")
+        return 2
+    if "--force" in sys.argv:
+        for suf in ("", "-wal", "-shm"):
+            p = Path(str(DB) + suf)
+            if p.exists():
+                p.unlink()
+        print("state.db reconstruido desde snapshot (--force).")
     c = conn()
     load_schema(c)
     n_sol = load_solicitudes(c)

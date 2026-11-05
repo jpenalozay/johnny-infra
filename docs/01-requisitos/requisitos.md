@@ -24,11 +24,11 @@
 - **REQ-FEAT-03** — Mapeo del origen de cada pedido (canal + texto literal). Origen SOL-003. (Must) `draft`
 
 ## Requisitos no funcionales
-- **REQ-NF-01** — Todo open source (licencias OSI), self-hosted, $0 recurrente....... (Must) `draft`
-- **REQ-NF-02** — Latencia percibida: streaming token-a-token; TTFT p99 ≤ 500 ms local....... (Should) `draft`
-- **REQ-NF-03** — Observabilidad: métricas de token por área + costo + alertas de fuga....... (Should) `draft`
-- **REQ-NF-04** — Throughput concurrente ≥ 2 flujos sin degradación > 2×....... (Should) `draft`
-- **REQ-NF-05** — Caché semántica con hit-rate medido....... (Could) `draft`
+- **REQ-NF-01** — Todo open source (licencias OSI), self-hosted, $0 recurrente........ (Must) `draft`
+- **REQ-NF-02** — Latencia percibida: streaming token-a-token; TTFT p99 ≤ 500 ms local........ (Should) `draft`
+- **REQ-NF-03** — Observabilidad: métricas de token por área + costo + alertas de fuga........ (Should) `draft`
+- **REQ-NF-04** — Throughput concurrente ≥ 2 flujos sin degradación > 2×........ (Should) `draft`
+- **REQ-NF-05** — Caché semántica con hit-rate medido........ (Could) `draft`
 
 ### Dominio: gobernanza (GOV)
 - **REQ-GOV-01** — Todo artefacto pasa por un décimo hombre (LLM independiente) antes de aceptarse. Origen SOL-003. (Must) `draft`
