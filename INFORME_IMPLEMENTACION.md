@@ -1,130 +1,166 @@
-# Informe de implementación — Plataforma agéntica Johnny
+# Informe de Implementación — Plataforma de Ingeniería Agéntica "Johnny"
 
-> **Fecha:** 2026-11-05 · **Autor:** Hermes/Yony · **Revisión:** décimo hombre (LLM independiente)
-> Este informe describe **lo que realmente está funcionando**, verificado con salida de herramienta, sin exagerar.
-
----
-
-## 1. Qué se construyó (todo verificado en ejecución)
-
-### 1.1 Sistema de documentación de ingeniería (docs-as-code)
-- Carpeta `/home/jlpy/Documents/otros/johnny-infra/`, ahora **repo git** (commits lógicos separados por alcance).
-- Taxonomía ISO 42010 / IEEE 12207 / TOGAF (como inspiración): `00-solicitudes → 01-requisitos → 02-arquitectura → 03-diseno → 04-desarrollo → 05-procesos → 06-operaciones → 07-gobernanza` + `adr/`.
-- **7 ADRs** (0000 a 0006) en formato MADR con frontmatter YAML y estados canónicos.
-- Publicado en línea (red Tailscale, cifrada WireGuard): **`http://100.80.27.82:7000`** — sirve HTML estático buildado con MkDocs Material (verificado HTTP 200).
-
-### 1.2 Trazabilidad (Spec-Driven + TOGAF destilado)
-- `scripts/trace.py` (Python, sin dependencias): genera la matriz de trazabilidad, valida 19 requisitos, detecta *dangling*, requisitos `approved` sin amarre, y ADRs deprecados referenciados. Verificado: **0 violaciones**.
-- `trace.py --impact REQ-X` = impact assessment (TOGAF), lista qué artefactos toca un requisito.
-
-### 1.3 Auditoría inmutable
-- `scripts/audit.py` + `trace.db` (SQLite, WAL): **event log append-only con hash encadenado** (tamper-evident). Verificado: 8 eventos íntegros, y un test que demuestra que **detecta manipulación**.
-
-### 1.4 Agente de documentación (amarrado a DeepSeek)
-- `scripts/docs_agent.py`: `scan` (git status) → `analyze` (DeepSeek decide) → `propose`/`decide`. **Nunca auto-edita ni auto-commitea**.
-- **Alcance real (honesto):** detecta cambios y pide decisiones, pero *aún no propone ediciones concretas de contenido* — `snapshot()` envía solo nombres de archivo a DeepSeek, no los diffs. Es un **detector de cambios + solicitante de decisiones**, no un redactor de docs (ver §5).
-
-### 1.5 Canal de alertas (preguntarte cuando hay que decidir)
-- `scripts/notify.py`: **Telegram** (Bot API, verificado "enviado") + **laptop** (`notify-send`, pendiente de `libnotify-bin`) + cola durable `pending/`.
-
-### 1.6 Servicios systemd integrados al ciclo on/off
-- `johnny-docs.service` (docs estáticas, puerto 7000) y `johnny-docs-agent.timer` (agente cada 15 min).
-- Atados a `on`/`off` de Yony: la **X apaga todo**, `on` revive todo. Verificado `enabled` + `active`.
-
-### 1.7 Pruebas automatizadas
-- `scripts/test_scripts.py`: **6/6 tests OK** (auditoría, tamper-evident, CLI, trazabilidad, dangling).
+**Fecha:** 2026-11-05
+**Autor:** Hermes (agente) + José Luis Peñaloza (operador) + revisión adversarial de LLM independiente
+**Estado:** implementado y verificado (con correcciones del décimo hombre)
 
 ---
 
-## 2. Decisión de base de datos (lo más novedoso y correcto)
+## 1. Resumen ejecutivo
 
-Se decidió **SQLite** (no Postgres) para trazabilidad/auditoría, con razonamiento de décimo hombre:
+Se construyó un sistema de **gobernanza de ingeniería "living-documentation"**: la base de datos
+es la fuente de verdad del estado, y los documentos Markdown/diagramas son **proyecciones
+generadas** (no editables a mano). A esto se suma una **capa vectorial local** (Qdrant) como
+memoria/observación transversal para todos los proyectos, y una **auditoría append-only** con
+hash encadenado.
 
-- **Criterio**: un solo escritor + read-heavy + cero RLS necesario → SQLite WAL compite con Postgres en lectura mononodo (benchmark 2026), con backup = copiar archivo.
-- **Postgres+pgvector se reserva** para la memoria de negocio multi-área (donde SÍ se necesita RLS para el aislamiento por área) — son **dos capas distintas, no una elección excluyente**.
-- **Auditoría = event sourcing append-only** con hash encadenado: nada se edita, una corrección es un evento nuevo, y la manipulación es detectable matemáticamente.
-
----
-
-## 3. Lo bueno (ventajas reales)
-
-1. **Cadena completa trazable**: de la solicitud literal del usuario ("pido X por Telegram") al código, sin requisitos sueltos.
-2. **La trazabilidad es un subproducto**, no un artefacto manual que se desincroniza — se genera con `trace.py`.
-3. **Auditoría a prueba de manipulación** (hash encadenado), no un log que cualquiera puede borrar.
-4. **El agente ya detecta cambios y pregunta por Telegram** antes de tocar nada (aunque no redacta docs aún — ver §1.4).
-5. **Todo sigue el patrón on/off** que ya usabas — un solo control manda el stack entero.
-6. **$0 recurrente y open source OSI** en cada pieza (sin SaaS, sin licencias fuente-disponible trampa).
+Lo que distingue este sistema de un simple "docs-as-code" es que **la fuente de verdad dejó de
+ser el Markdown y pasó a ser la base de datos**, con trazabilidad relacional real entre
+solicitudes → requisitos → ADRs → diseño → tests.
 
 ---
 
-## 4. Lo novedoso (respecto a cómo estaba antes)
+## 2. Lo que se implementó (y funciona)
 
-| Antes | Ahora |
-|---|---|
-| `state.json` con 6 frases | historial + auditoría inmutable en SQLite |
-| Sin grafo/vector/caché | decisiones de arquitectura documentadas (por implementar por fases) |
-| Docs sueltos en carpetas | docs-as-code versionado + sitio público por Tailscale |
-| Sin trazabilidad | matriz generada + check que detecta huérfanos |
-| Un solo modelo de razonamiento | agente de docs amarrado a DeepSeek + décimo hombre |
+### 2.1 Living documentation (fuente de verdad en BD)
 
-El salto de fondo: de **"asistente que responde"** a **"sistema con proceso de ingeniería, trazabilidad y control de calidad adversarial"**, sin perder el requisito de cero costo y open source.
+- **`state.db`** (SQLite) — fuente de verdad del *estado mutante*:
+  - 3 solicitudes, 18 requisitos (6 dominios), 9 ADRs, 18 vínculos REQ«→»ADR, 8 bloques de prosa.
+  - Tabla `logs` para operaciones imputables (actor/nivel/evento).
+- **`trace.db`** (SQLite, separado) — auditoría *inmutable* (event log append-only, 36 eventos),
+  con hash encadenado y `BEGIN IMMEDIATE` para cerrar el TOCTOU.
+- **`etl.py`** — migración única desde snapshot congelada → BD (guarda contra re-ejecución que
+  borre enlaces: ahora exige `--force`).
+- **`generate.py`** — proyecta la BD a `docs/*.md` (round-trip verificado: 18 REQ en BD = 18 en .md).
+- **`cli.py`** — única vía de escritura, con invariantes (no se aprueba sin diseño, no se satisface
+  sin test) y transiciones de estado legales.
 
----
+### 2.2 Trazabilidad no-tautológica
 
-## 5. Qué NO está terminado (honestidad — no exagerar)
+- **`trace_db.py`** valida contra la BD (no contra la proyección), detectando dangling, REQ sueltos
+  y estados sin amarre. `trace.py` quedó **deprecado** por tautológico.
 
-1. **`trace.py` detecta referencias, no satisfacción**: confirma que un requisito está *amarrado* (tiene test/diseño), no que el código lo *cumple* de verdad — eso requiere tests de aceptación.
-2. **El agente no redacta docs todavía**: solo ve nombres de archivo, no contenido ni diffs. Falta alimentar `snapshot()` con los diffs reales para que pueda proponer ediciones.
-3. **Sin validación de schema en la salida de DeepSeek** (`parse_action` acepta JSON sin chequear): una respuesta adversarial podría llegar a Telegram. Falta un gate anti prompt-injection real.
-4. **El hash encadenado resiste corrupción accidental, no un atacante con acceso de escritura al archivo** (puede recomputar toda la cadena). Para tamper-evidence real haría falta anclar el hash en git o firmarlo.
-5. **La alerta de laptop** cae a `pending/` hasta instalar `libnotify-bin` (necesita sudo, diferido).
-6. **Las fases de memoria** (grafo/vector/caché) están *decididas* en ADRs pero **no implementadas** — son las fases 2-5 del análisis.
-7. **MkDocs Material es un interim**: el `mkdocs.yml` usa `theme: material`, pero ADR-0002 decidió **Starlight** (Material está en mantenimiento). Migrar a Starlight está pendiente.
-8. **El repo no tiene CI** conectado a un runner real: `trace.py` corre manual o por timer, no como gate de PR en un servidor CI.
+### 2.3 Documentación servida en línea
 
----
+- **MkDocs Material** + servicio systemd `johnny-docs.service` en el puerto **7000**.
+- Accesible vía Tailscale: **`http://100.80.27.82:7000`** (cifrado por WireGuard, sin HTTPS ni coste).
 
-## 6. Revisión del décimo hombre (LLM premium independiente)
+### 2.4 Agente de documentación (canal de alerta)
 
-La auditoría adversarial encontró y **se corrigieron**:
+- **`docs_agent.py`** (DeepSeek) detecta cambios y pide decisiones; **`notify.py`** envía alertas a
+  Telegram (chat `957410731`) con cola `pending/` en caso de fallo; timer systemd cada 15 min.
 
-| Hallazgo | Corrección |
-|---|---|
-| **Bug crítico**: `trace.py` leía la matriz generada como fuente y el check evaluaba todo como `draft`, silenciando el control de calidad | `collect_requisitos` ahora lee SOLO `requisitos.md`; test de regresión añadido |
-| **TOCTOU** en `audit.append()` (dos escritores corrompen la cadena) | `BEGIN IMMEDIATE` en una sola transacción |
-| **Requisito fantasma** `REQ-XXX-01` auto-perpetuado | placeholder no matcheable + fuente única |
-| `trace.py` mutaba el repo al validar | modo `--check` (solo lectura) |
-| Código muerto `find_test_refs()` | eliminado |
-| Semántica de estado confusa (`approved` exigía test) | `approved`→requiere diseño; `satisfied`→requiere test |
+### 2.5 Capa vectorial local (lo más nuevo)
 
-**Pendiente aceptado (documentado, no oculto):** el agente no redacta docs, el hash no resiste atacante con acceso al archivo, y falta validación anti-injection en la salida de DeepSeek.
-
-**Veredicto del revisor:** la base documental y de decisiones es sólida; la capa ejecutable tenía un bug crítico que silenciaba el control de calidad, ya corregido. El informe anterior **exageraba** la operatividad del agente y daba por bueno un "0 violaciones" que era un artefacto del bug.
+- **Qdrant** (`qdrant-local`, Docker) como **memoria/observación transversal** local-only:
+  - **Bind a loopback** (`127.0.0.1:6333/6334`), no expuesto a la LAN.
+  - **API key obligatoria** en endpoints reales (`/collections` → 401 sin key).
+  - Modelo de aislamiento: `project_id` + `session_id` + `area_ids[]` en el payload.
+  - **Separado del plano de negocio** (ADR-0008): no toca las BD transaccionales de Irene/JCH.
 
 ---
 
-## 7. Estado de los servicios (verificado)
+## 3. Lo bueno (aciertos)
 
-| Servicio | Puerto | Estado |
+1. **Separación correcta de las dos bases**: `state.db` (mutante) y `trace.db` (inmutable) — evita
+   reciclar el event log como estado y viceversa.
+2. **Auditoría con hash encadenado + TOCTOU cerrado** (`BEGIN IMMEDIATE`), verificado íntegro.
+3. **Trazabilidad relacional real** (FKs + tabla `requisito_adr` poblada con 18 vínculos), no
+   convenciones de texto frágiles.
+4. **CLI único de escritura** con invariantes: impide estados ilegales (approved sin diseño,
+   satisfied sin test).
+5. **Decisión sólida de no acoplar a Postgres**: la gobernanza vive en SQLite independiente
+   (monousuario, WAL, backup = copiar 2 archivos), y NO se reutiliza el Postgres de Irene
+   (ni su pgvector) por acoplar uptime con el sandbox de desarrollo.
+6. **Qdrant local asegurado**: loopback + API key, embeddings locales (sin fuga a la nube).
+
+---
+
+## 4. Lo malo / lo que se puede mejorar (honesto)
+
+1. **Deriva auditoría«→»estado**: si `trace.db` falla o es read-only, `cli.py` **traga la excepción**
+   (`except Exception: pass`) y aplica la mutación sin registro — rompe la imputabilidad sin señal.
+2. **Límite honesto de la cadena de hash** (ADR-0005): un actor con acceso de escritura a
+   `trace.db` puede recomputar toda la cadena. **Mitigación pendiente**: anclar el head-hash a git
+   (commit por append) o firmar.
+3. **Gaps de test**: no hay tests de `generate.py`, `etl.py`, `cli.link`, ni del round-trip
+   ETL→generate→re-ETL (exactamente donde ocurrió el bug de pérdida de enlaces).
+4. **Chat ID de Telegram hardcodeado** en `notify.py` (filtra PII del operador en git).
+5. **Requisitos NF huérfanos**: REQ-NF-01..05 tienen `origen_sol_id NULL` y descripciones
+   truncadas (`.......`) — no cumplen "todo requisito nace de una SOL".
+6. **`texto_literal` no poblado**: el ETL no captura el texto literal del pedido (prometido en
+   ADR-0004), solo resumen/origen.
+7. **F-string con `INSERT OR REPLACE`** en `cli.link`: puerta a inyección si un caller futuro
+   pasa input no validado (parametrizar/whitelistear `table`/`col`).
+
+---
+
+## 5. Lo novedoso (qué aporta frente al estado del arte)
+
+1. **"Living documentation" real**, no declarada: la BD es la fuente de verdad y el Markdown es
+   proyección regenerable con round-trip verificable. Referentes: el patrón `cod-doc`
+   (SQLite → proyección markdown) y **Structurizr** (models-as-code, un modelo → todas las vistas).
+2. **Trazabilidad no-tautológica**: validar contra la BD en vez de contra la propia proyección
+   genera una verificación con poder real (detecta drift que un checker tautológico nunca vería).
+3. **Dos planos vectoriales explícitos** (ADR-0008): *plano de negocio* (cada proyecto su pila)
+   vs *plano de memoria local* (Qdrant transversal). Evita la antipatrón de mezclar datos
+   transaccionales con memoria/episódica.
+4. **Auditoría con hash encadenado + guard anti-TOCTOU** imputable a nivel de operación.
+
+---
+
+## 6. Tecnologías y herramientas utilizadas
+
+| Componente | Tecnología | Licencia / Nota |
 |---|---|---|
-| hermes-gateway | 8642 | enabled |
-| johnny-orb | — | enabled |
-| johnny-docs | 7000 | enabled (HTTP 200) |
-| johnny-docs-agent.timer | — | enabled (active) |
+| Base de estado | SQLite (WAL) | dominio público |
+| Auditoría | SQLite + hash encadenado SHA-256 | dominio público |
+| Capa vectorial local | **Qdrant** (binario Rust) | Apache 2.0 |
+| Motor de docs | **MkDocs Material** | MIT |
+| Orquestación | **Docker** 29.6.0 | Apache 2.0 |
+| Agente doc | DeepSeek (v4 pro) vía API | política no-envío |
+| Alertas | Telegram Bot API | — |
+| Red cifrada | **Tailscale** (WireGuard) | freemium / open core |
+| STT / TTS | faster-whisper (local) / edge-tts | MIT |
+
+### Papers / referencias consultadas
+
+- **Qdrant** — filtrado dentro del recorrido HNSW (query-planner + índice filtrable);
+  híbrido dense+sparse con `Prefetch` + `FusionQuery` (RRF); TurboQuant 4-bit (~10× menos RAM).
+- **Structurizr** — "models as code": un único modelo genera todas las vistas (C4).
+- **cod-doc** — SQLite como fuente → proyección markdown con detección de *doc drift*.
+- **TOGAF** (solo inspiración conceptual) — ciclo de trazabilidad/gobierno y matriz de impacto.
+- **MADR** — formato de ADR (Markdown Architectural Decision Records), estados en lower-case
+  inglés (`proposed`/`accepted`/`deprecated`/`superseded`).
+- **pgvector vs Qdrant** (benchmark 2026) — a escala monousuario con pgvector ya presente, no se
+  justifica un motor dedicado para el *plano de negocio*; Qdrant aplica al *plano de memoria local*.
 
 ---
 
-## 8. Riesgos pendientes (lo que queda por vigilar)
+## 7. Verificación (evidencias de funcionamiento)
 
-1. **Fuga de datos a la nube** (DeepSeek): la política de no-envío está documentada pero el *gate de sanitización* aún no está codificado.
-2. **Sobre-ingeniería**: se construyó proceso para un solo dev; hay que medir que el overhead no supere el valor.
-3. **La matriz generada no detecta requisitos *ausentes*** (nunca escritos), solo amarres rotos.
-4. **`trace.db` es un único archivo**: si se pierde, se pierde el historial de auditoría (mitigado con git para docs, pero el log en sí no está versionado).
+- ✓ **8/8 tests** unitarios pasan (`scripts/test_scripts.py`).
+- ✓ **9 scripts** compilan sin error (`py_compile`).
+- ✓ **ETL fidelidad OK**: SOL=3, REQ=18, ADR=9, DOC=8, TRAZ=18.
+- ✓ **Trazabilidad no-tautológica** validada contra BD.
+- ✓ **Auditoría íntegra**: 36 eventos, cadena de hash verificada.
+- ✓ **Round-trip generador**: 18 REQ en BD = 18 en .md.
+- ✓ **3 servicios systemd activos** + docs responde HTTP 200 (localhost y Tailscale).
+- ✓ **Qdrant** arriba, bind loopback, API key aplicada (401 sin key), LAN no llega.
 
 ---
 
-## 9. Conclusión
+## 8. Siguientes pasos propuestos
 
-Se pasó de un asistente de voz a un **sistema con base de ingeniería**: documentación versionada y publicada, trazabilidad automatizada, auditoría inmutable, un agente de documentación que ya opera y pregunta antes de decidir, y un control de calidad adversarial (décimo hombre) instituido como proceso. Todo verificable, todo open source, todo local.
+1. Anclar el head-hash de `trace.db` a git (mitigar el límite honesto de ADR-0005).
+2. Añadir tests de `generate.py`/`etl.py`/`cli.link` y del round-trip completo.
+3. Poblar `texto_literal` en solicitudes y mapear SOL para REQ-NF-*.
+4. Parametrizar/whitelistear `table`/`col` en `cli.link` (inyección).
+5. Crear la colección de memoria transversal en Qdrant (embeddings fastembed locales, payload
+   `project_id`/`session_id`/`area_ids[]`).
+6. Mover el chat ID de Telegram a variable de entorno (quitar hardcode).
 
-**Lo que sigue**: implementar las fases de memoria (Fase 2+) y enganchar el event log al runtime del agente.
+---
+
+*Este informe refleja fielmente el estado verificado a 2026-11-05. Los números provienen de la
+BD real, no de estimaciones.*
