@@ -1,0 +1,10 @@
+# artefactos generados / derivados (no versionar)
+site/
+trace.db
+trace.db-wal
+trace.db-shm
+
+# cola de alertas y temporales
+pending/
+__pycache__/
+*.pyc

@@ -1,0 +1,44 @@
+site_name: Johnny — Documentación de ingeniería
+site_description: Plataforma agéntica self-hosted de Johnny
+site_dir: site
+docs_dir: docs
+theme:
+  name: material
+  palette:
+    scheme: slate
+    primary: indigo
+  features:
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+    - content.code.copy
+nav:
+  - Inicio: README.md
+  - Solicitudes: 00-solicitudes/solicitudes.md
+  - Requisitos:
+      - Requisitos: 01-requisitos/requisitos.md
+      - Trazabilidad: 01-requisitos/trazabilidad.md
+  - Arquitectura: 02-arquitectura/arquitectura.md
+  - Diseño: 03-diseno/diseno.md
+  - Desarrollo: 04-desarrollo/desarrollo.md
+  - Procesos: 05-procesos/procesos.md
+  - Operaciones: 06-operaciones/operaciones.md
+  - Gobernanza: 07-gobernanza/gobernanza.md
+  - Decisiones (ADR):
+      - ADR-0000: adr/0000-registrar-decisiones.md
+      - ADR-0001: adr/0001-stack-agntico.md
+      - ADR-0002: adr/0002-motor-documentacion.md
+      - ADR-0003: adr/0003-portal-pm.md
+      - ADR-0004: adr/0004-metodo-de-trabajo.md
+  - Plantillas: templates/adr.md
+markdown_extensions:
+  - admonition
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - toc:
+      permalink: true
