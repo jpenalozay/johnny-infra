@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-05
 deciders: José Luis Peñaloza (Yony), Hermes + revisión de LLM independiente
 ---
@@ -26,9 +26,11 @@ ingeniería), **sin** interactuar con los procesos/transacciones de los proyecto
    uptime de las bases transaccionales de Irene/JCH, y su multitenancy por payload + filtrado
    *dentro* del recorrido HNSW encaja con indexar muchos proyectos/sesiones transversales.
    (pgvector quedaría acoplado al Postgres de un proyecto, lo que se quiere evitar.)
-3. **Docker local** (ya operativo), una única collection con `project_id` + `session_id` +
-   `area_ids[]` en el payload para aislamiento. Embeddings locales (fastembed/ONNX, sin torch,
-   sin API key de embeddings ⇒ cero fuga a la nube).
+3. **Docker local** (ya operativo), una única collection con `project_id` + `area_ids[]` +
+   `tipo` + `estado` + `ref` en el payload para particionado/aislamiento. Embeddings locales
+   (fastembed/ONNX, sin torch, sin API key de embeddings ⇒ cero fuga a la nube).
+   (Nota: `session_id` no se implementa aún — se añadirá cuando se indexe memoria episódica
+   por sesión, no solo documentación estática.)
 4. **No reemplaza `state.db`**: SQLite sigue siendo la fuente-de-verdad *estructurada* de la
    documentación (trazabilidad/auditoría). Qdrant es la recuperación semántica transversal.
 

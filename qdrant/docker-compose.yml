@@ -3,7 +3,7 @@
 # Seguridad: bind a loopback (no 0.0.0.0) para que nadie de la LAN pueda leer el índice.
 services:
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:v1.20.0
     container_name: qdrant-local
     restart: unless-stopped
     ports:

@@ -48,11 +48,13 @@
 
 - [x] Qdrant levantado y asegurado (loopback + API key).
 - [x] Colección de memoria transversal con embeddings fastembed/ONNX (sin torch, 384-dim).
-- [x] Particionado por payload (`project_id` + `area_ids[]` + `tipo` + `estado`) + índices keyword.
-- [x] Acceso restringido: toda consulta exige scope (`--project`/`--area`), sin leakage.
-- [x] Ingestión de `state.db` completo (38 documentos reales indexados).
+- [x] Particionado por payload (`project_id` + `area_ids[]` + `tipo` + `estado` + `ref`) + índices keyword.
+- [x] Scope disciplinar: toda consulta exige `--project` (`--area` calificada); sin scope → rechazo.
+- [x] Ingestión de `state.db` completo (38 documentos reales indexados, idempotente).
+- [x] Correcciones décimo hombre: ref canónico, índice area_ids, score_threshold, imagen pineada v1.20.0.
 - [ ] Sincronización automática `state.db` → Qdrant (re-ingesta al cambiar la BD, vía docs_agent/timer).
 - [ ] (Opcional) híbrido dense+sparse (BM25) para Recall@100 en español con morfología rica.
+- [ ] Enforcement real de tenant si crece a multiusuario: colecciones separadas o proxy (ADR-0009 lo documenta como límite honesto).
 
 ### 6. Documentación / portal
 
