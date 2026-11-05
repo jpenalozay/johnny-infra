@@ -42,9 +42,16 @@ def read_all_docs() -> dict[str, str]:
 
 
 def collect_requisitos(contenido: dict[str, str]) -> dict[str, dict]:
-    """Extrae requisitos: {id: {state, sol, adr, file}}."""
+    """Extrae requisitos: {id: {state, sol, adr, file}}.
+
+    Solo de la definición autoritativa en `01-requisitos/` — un REQ que aparece
+    referenciado en otros archivos NO por eso queda "definido" (eso es dangling).
+    """
     reqs: dict[str, dict] = {}
     for rel, text in contenido.items():
+        # la única fuente de DEFINICIÓN de requisitos es 01-requisitos/
+        if not rel.startswith("01-requisitos/"):
+            continue
         for line in text.splitlines():
             m = REQ_RE.search(line)
             if not m:
