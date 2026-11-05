@@ -88,13 +88,13 @@
 - [ ] Fase 2: migrar la frontera a pgvector + RLS (`FORCE ROW LEVEL SECURITY`) en Postgres dedicado.
 - [ ] Auditoría de acceso por canal (quién/área/query), reusando el patrón hash encadenado de trace.db.
 
-### 9. Memoria de grafos (por decidir — ver análisis SOTA, esta sesión)
+### 9. Memoria de grafos (decidido — ADR-0011, informe SOTA 2026)
 
-- [ ] Definir el motor de grafo (SOTA con RBAC/restricciones por rol/área) — pendiente del
-      informe de esta sesión.
-- [ ] Modelar cómo el grafo (relaciones/entidades) + vectorial (similitud) trabajan en conjunto
-      para la memoria con multi-usuario/multi-rol.
-- [ ] Implementar la capa de grafo con control de acceso por rol/área alineado al PDP.
+- [x] Investigación SOTA: control de acceso en grafos es Enterprise/pago; OSI-dedicados no traen RBAC.
+- [x] Decisión: modelar grafo en **Postgres + pgvector** (no motor dedicado) + PDP externo (ReBAC/KBAC/AuthZEN).
+- [ ] Implementar el modelo de grafo (nodos/aristas en Postgres: Usuario/Rol/Area/Proyecto/Entidad/Accion).
+- [ ] Integrar el PDP con ReBAC/KBAC (recorrido de autorización "¿qué puede alcanzar X?") sobre el grafo.
+- [ ] (Opcional, solo si carga relacional lo exige) elevar a Neo4j Community detrás del gateway.
 
 ---
 
