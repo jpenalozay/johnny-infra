@@ -31,6 +31,8 @@ nav:
       - ADR-0002: adr/0002-motor-documentacion.md
       - ADR-0003: adr/0003-portal-pm.md
       - ADR-0004: adr/0004-metodo-de-trabajo.md
+      - ADR-0008: adr/0008-qdrant-memoria-local.md
+      - ADR-0009: adr/0009-particionado-acceso-restringido-memoria.md
   - Plantillas: templates/adr.md
 markdown_extensions:
   - admonition

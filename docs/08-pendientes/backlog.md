@@ -46,11 +46,13 @@
 
 ### 5. Capa vectorial / memoria (Qdrant — en curso)
 
-- [~] Qdrant levantado y asegurado (loopback + API key). **Pendiente:**
-- [ ] Crear la colección de memoria transversal (embeddings fastembed locales, payload
-      `project_id` + `session_id` + `area_ids[]`).
-- [ ] Script de init/upsert de la colección (con API key), y decidir el modelo de embedding
-      local (fastembed ONNX, 384-dim) para español.
+- [x] Qdrant levantado y asegurado (loopback + API key).
+- [x] Colección de memoria transversal con embeddings fastembed/ONNX (sin torch, 384-dim).
+- [x] Particionado por payload (`project_id` + `area_ids[]` + `tipo` + `estado`) + índices keyword.
+- [x] Acceso restringido: toda consulta exige scope (`--project`/`--area`), sin leakage.
+- [x] Ingestión de `state.db` completo (38 documentos reales indexados).
+- [ ] Sincronización automática `state.db` → Qdrant (re-ingesta al cambiar la BD, vía docs_agent/timer).
+- [ ] (Opcional) híbrido dense+sparse (BM25) para Recall@100 en español con morfología rica.
 
 ### 6. Documentación / portal
 
