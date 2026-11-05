@@ -24,6 +24,7 @@ nav:
   - Procesos: 05-procesos/procesos.md
   - Operaciones: 06-operaciones/operaciones.md
   - Gobernanza: 07-gobernanza/gobernanza.md
+  - Pendientes: 08-pendientes/backlog.md
   - Decisiones (ADR):
       - ADR-0000: adr/0000-registrar-decisiones.md
       - ADR-0001: adr/0001-stack-agntico.md

@@ -1,0 +1,72 @@
+# Registro de pendientes (backlog maestro)
+
+> Registro general de TODO lo que hay que hacer. Cada pendiente puede estar además
+> anclado en su documento específico (arquitectura, diseño, operaciones...), pero **aquí
+> está la lista canónica** para no perder nada.
+>
+> Convención de estados: `[ ]` pendiente · `[x]` hecho · `[~]` en curso.
+
+---
+
+## Pendientes por área
+
+### 1. Trazabilidad y auditoría (state.db / trace.db)
+
+- [ ] **Anclar head-hash de `trace.db` a git** — mitigar el límite honesto de ADR-0005
+      (un actor con escritura al archivo puede recomputar la cadena). Opciones: commit del
+      head-hash tras cada append, o firma.
+- [ ] **`cli.py` no debe tragar excepciones de auditoría** (`except Exception: pass`) —
+      si `trace.db` falla, la mutación se aplica sin registro y sin señal. Cambiar por
+      log + alerta (no bloquear, pero sí reportar).
+
+### 2. Tests (cobertura)
+
+- [ ] Tests de `generate.py` (generador) y `etl.py` (ETL).
+- [ ] Tests de `cli.py` `link` / `link_adr` / `link-diseno` / `link-test` (persistencia +
+      coherencia columna/tabla).
+- [ ] Test del round-trip completo ETL → generate → re-ETL (donde ocurrió el bug de pérdida
+      de enlaces).
+- [ ] Tests de `trace_db.py` (el checker real contra BD) con una BD de prueba.
+- [ ] Tests de integridad del event log frente a reescritura de `prev_hash`.
+
+### 3. Datos / contenido (poblar la BD)
+
+- [ ] **Requisitos NF huérfanos**: REQ-NF-01..05 tienen `origen_sol_id NULL` y descripciones
+      truncadas (`.......`). Mapear una SOL o documentar que son objetivos transversales sin SOL.
+- [ ] **Poblar `texto_literal`** en solicitudes — capturar el pedido palabra por palabra
+      (prometido en ADR-0004), hoy solo se guarda resumen/origen.
+
+### 4. Seguridad / robustez
+
+- [ ] **Parametrizar/whitelistear `table`/`col` en `cli.link`** — el f-string con
+      `INSERT OR REPLACE` es puerta a inyección si un caller pasa input no validado.
+- [ ] **Mover chat ID de Telegram a variable de entorno** (hoy hardcodeado en `notify.py`),
+      filtro PII del operador en git.
+- [ ] Docs: revisar `texto_literal`/historico del operador en git (PII).
+
+### 5. Capa vectorial / memoria (Qdrant — en curso)
+
+- [~] Qdrant levantado y asegurado (loopback + API key). **Pendiente:**
+- [ ] Crear la colección de memoria transversal (embeddings fastembed locales, payload
+      `project_id` + `session_id` + `area_ids[]`).
+- [ ] Script de init/upsert de la colección (con API key), y decidir el modelo de embedding
+      local (fastembed ONNX, 384-dim) para español.
+
+### 6. Documentación / portal
+
+- [ ] Migrar motor de docs a **Starlight** (ADR-0002 lo decidió; hoy usa MkDocs Material, interim).
+- [ ] OpenProject (portal PM, ADR-0003) — evaluación de despliegue cuando crezca a multi-proyecto.
+
+### 7. Proceso / operaciones
+
+- [ ] Documentar el ciclo completo ETL → CLI → reify en `05-procesos` (hoy el `reify` no
+      incluye el paso ETL; hay que dejarlo explícito).
+- [ ] CI/runner: enganchar `trace_db.py` como gate de PR (hoy corre manual/timer, no como gate).
+
+---
+
+## Nota de método
+
+Este backlog es la **lista canónica**. Cuando un pendiente se resuelva, marcarlo aquí Y en su
+documento de origen. El décimo hombre (auditoría adversarial) se re-ejecuta tras cerrar cada
+grupo de pendientes.
