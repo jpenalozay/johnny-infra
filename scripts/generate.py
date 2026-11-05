@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+DOCS = ROOT / "docs"
 DB = ROOT / "state.db"
 
 PRIO_ORDER = {"Must": 0, "Should": 1, "Could": 2}
@@ -72,20 +73,32 @@ def gen_solicitudes(c) -> str:
 
 
 def gen_adrs(c) -> dict[str, str]:
+    import re as _re
     out = {}
     rows = c.execute("SELECT * FROM adrs ORDER BY id").fetchall()
     for r in rows:
         fm = [f"status: {r['status'] or 'accepted'}", f"date: {r['date'] or ''}",
               f"deciders: {r['deciders'] or ''}"]
         body = f"---\n" + "\n".join(fm) + "\n---\n\n" + (r["contenido"] or "") + "\n"
-        out[f"adr/{r['id']}-{slug(r['titulo'])}.md"] = body
+        # nombre canónico = '<id>-<slug>.md' con id sin 'ADR-' y título sin prefijo 'ADR-XXXX:'
+        tid = r["id"].replace("ADR-", "")
+        tslug = slug(_re.sub(r"^ADR-\d{4}:?\s*", "", r["titulo"] or ""))
+        out[f"adr/{tid}-{tslug}.md"] = body
     return out
 
 
 def gen_documentos(c) -> dict[str, str]:
-    mapping = {"diseno": "03-diseno/diseno.md", "arquitectura": "02-arquitectura/arquitectura.md",
-               "gobernanza": "07-gobernanza/gobernanza.md", "procesos": "05-procesos/procesos.md",
-               "operaciones": "06-operaciones/operaciones.md", "desarrollo": "04-desarrollo/desarrollo.md"}
+    # destino clave: ruta relativa al repo (no solo dentro de docs/)
+    mapping = {
+        "diseno": "docs/03-diseno/diseno.md",
+        "arquitectura": "docs/02-arquitectura/arquitectura.md",
+        "gobernanza": "docs/07-gobernanza/gobernanza.md",
+        "procesos": "docs/05-procesos/procesos.md",
+        "operaciones": "docs/06-operaciones/operaciones.md",
+        "desarrollo": "docs/04-desarrollo/desarrollo.md",
+        "readme": "docs/README.md",
+        "llms": "docs/llms.txt",
+    }
     out = {}
     rows = c.execute("SELECT tipo, contenido FROM documentos ORDER BY id").fetchall()
     for r in rows:
@@ -102,7 +115,9 @@ def slug(t: str) -> str:
 
 
 def main() -> int:
-    outdir = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "generated"
+    # El generador escribe DIRECTO en docs/ (proyección autoritativa del estado en BD).
+    # Los .md de docs/ son build-artifacts gitignored, no editables a mano (ADR-0007).
+    outdir = Path(sys.argv[1]) if len(sys.argv) > 1 else DOCS
     outdir.mkdir(exist_ok=True)
     c = conn()
 
@@ -113,12 +128,20 @@ def main() -> int:
                 "06-operaciones", "07-gobernanza"):
         (outdir / sub).mkdir(parents=True, exist_ok=True)
 
+    # limpiar proyecciones ADR antiguas para evitar acumulación (living-doc estricta)
+    for old in (outdir / "adr").glob("*.md"):
+        old.unlink()
+
     (outdir / "01-requisitos" / "requisitos.md").write_text(gen_requisitos(c), encoding="utf-8")
     (outdir / "00-solicitudes" / "solicitudes.md").write_text(gen_solicitudes(c), encoding="utf-8")
-    for path, body in gen_adrs(c).items():
-        (outdir / path).write_text(body, encoding="utf-8")
-    for path, body in gen_documentos(c).items():
-        (outdir / path).write_text(body, encoding="utf-8")
+    # los ADRs se proyectan bajo adr/ (gen_adrs devuelve rutas "adr/NNNN-....md")
+    for rel, body in gen_adrs(c).items():
+        (outdir / rel).write_text(body, encoding="utf-8")
+    # los documentos de prosa van a rutas relativas al REPO (no a docs/)
+    for rel, body in gen_documentos(c).items():
+        dest = ROOT / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(body, encoding="utf-8")
 
     # verificación de round-trip
     c2 = conn()

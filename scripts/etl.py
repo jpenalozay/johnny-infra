@@ -118,17 +118,20 @@ def load_adrs(c) -> int:
 
 def load_documentos(c) -> int:
     """Carga la prosa larga como bloques (tipo + contenido)."""
-    mapping = {
-        "03-diseno/diseno.md": "diseno",
-        "02-arquitectura/arquitectura.md": "arquitectura",
-        "07-gobernanza/gobernanza.md": "gobernanza",
-        "05-procesos/procesos.md": "procesos",
-        "06-operaciones/operaciones.md": "operaciones",
-        "04-desarrollo/desarrollo.md": "desarrollo",
-    }
+    # (ruta respecto al repo ROOT, tipo)
+    mapping = [
+        ("docs/03-diseno/diseno.md", "diseno"),
+        ("docs/02-arquitectura/arquitectura.md", "arquitectura"),
+        ("docs/07-gobernanza/gobernanza.md", "gobernanza"),
+        ("docs/05-procesos/procesos.md", "procesos"),
+        ("docs/06-operaciones/operaciones.md", "operaciones"),
+        ("docs/04-desarrollo/desarrollo.md", "desarrollo"),
+        ("docs/README.md", "readme"),
+        ("docs/llms.txt", "llms"),
+    ]
     n = 0
-    for rel, tipo in mapping.items():
-        p = DOCS / rel
+    for rel, tipo in mapping:
+        p = ROOT / rel
         if not p.exists():
             continue
         c.execute(

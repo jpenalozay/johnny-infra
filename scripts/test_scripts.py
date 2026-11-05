@@ -87,6 +87,37 @@ class TestTrace(unittest.TestCase):
                          "el estado debe leerse SOLO de requisitos.md, no de la matriz generada")
 
 
+class TestTraceBD(unittest.TestCase):
+    """Trazabilidad contra state.db (no tautológico)."""
+
+    def test_cli_rechaza_aprobar_sin_diseno(self):
+        import sqlite3
+        import tempfile
+        import cli as cli_mod
+        # usar BD temporal para no tocar state.db real
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        real_db = cli_mod.DB
+        cli_mod.DB = Path(tmp.name)
+        # poblar schema y un requisito draft
+        c = sqlite3.connect(tmp.name)
+        c.executescript((ROOT / "scripts" / "state_schema.sql").read_text(encoding="utf-8"))
+        c.execute("INSERT INTO requisitos(id,dominio,estado,descripcion) VALUES('REQ-T-01','TEST','draft','x')")
+        c.commit()
+        c.close()
+        # aprobar sin diseño debe fallar
+        with self.assertRaises(SystemExit) as ctx:
+            cli_mod.req_set("REQ-T-01", "approved")
+        self.assertEqual(ctx.exception.code, 1)
+        # verificar sigue draft
+        c2 = sqlite3.connect(tmp.name)
+        self.assertEqual(c2.execute("SELECT estado FROM requisitos WHERE id='REQ-T-01'").fetchone()[0], "draft")
+        c2.close()
+        cli_mod.DB = real_db
+        for suffix in ("", "-wal", "-shm"):
+            Path(tmp.name + suffix).unlink(missing_ok=True)
+
+
 class TestDocsAgentSmoke(unittest.TestCase):
     """Verifica que los scripts corren sin error de importación/CLI."""
 

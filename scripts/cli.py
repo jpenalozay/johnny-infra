@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""cli.py — única vía de escritura al estado (state.db). El operador/agente NO edita .md ni SQL a mano.
+
+Validaciones en la capa de escritura (invariantes): transición de estado legal, FK, sin dangling.
+
+Uso:
+    python3 scripts/cli.py req-set <id> <estado>       # draft|approved|satisfied|deprecated
+    python3 scripts/cli.py req-link-adr <id> <adr_id>
+    python3 scripts/cli.py req-link-diseno <id> <componente>
+    python3 scripts/cli.py req-link-test <id> <test_ref>
+    python3 scripts/cli.py reify                            # genera los .md desde la BD
+"""
+from __future__ import annotations
+
+import sqlite3
+import sys
+from pathlib import Path
+
+import trace_db
+
+ROOT = Path(__file__).resolve().parent.parent
+DB = ROOT / "state.db"
+
+LEGAL_TRANSITIONS = {
+    "draft": {"draft", "approved", "deprecated"},
+    "approved": {"approved", "satisfied", "deprecated", "draft"},
+    "satisfied": {"satisfied", "approved", "draft", "deprecated"},
+    "deprecated": {"deprecated", "draft"},
+}
+STATES = {"draft", "approved", "satisfied", "deprecated"}
+
+
+def conn() -> sqlite3.Connection:
+    c = sqlite3.connect(DB)
+    c.execute("PRAGMA foreign_keys=ON")
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def req_set(rid: str, nuevo: str) -> None:
+    if nuevo not in STATES:
+        print(f"estado inválido: {nuevo} (válidos: {sorted(STATES)})")
+        sys.exit(2)
+    c = conn()
+    cur = c.execute("SELECT estado FROM requisitos WHERE id=?", (rid,)).fetchone()
+    if not cur:
+        print(f"requisito inexistente: {rid}")
+        sys.exit(1)
+    actual = cur["estado"]
+    if nuevo not in LEGAL_TRANSITIONS.get(actual, set()):
+        print(f"transición ilegal: {actual} -> {nuevo}")
+        sys.exit(1)
+    # validación de invariantes: aprobar requiere diseño; satisfacer requiere test
+    if nuevo == "approved":
+        nd = c.execute("SELECT COUNT(*) FROM requisito_diseno WHERE requisito_id=?", (rid,)).fetchone()[0]
+        if nd == 0:
+            print(f"no se puede pasar a approved: {rid} no tiene diseño (usa req-link-diseno primero)")
+            sys.exit(1)
+    if nuevo == "satisfied":
+        nt = c.execute("SELECT COUNT(*) FROM requisito_test WHERE requisito_id=?", (rid,)).fetchone()[0]
+        if nt == 0:
+            print(f"no se puede pasar a satisfied: {rid} no tiene test (usa req-link-test primero)")
+            sys.exit(1)
+    c.execute("UPDATE requisitos SET estado=? WHERE id=?", (nuevo, rid))
+    c.commit()
+    print(f"{rid}: {actual} -> {nuevo}")
+
+
+def link(rid: str, table: str, col: str, valor: str) -> None:
+    c = conn()
+    cur = c.execute("SELECT id FROM requisitos WHERE id=?", (rid,)).fetchone()
+    if not cur:
+        print(f"requisito inexistente: {rid}")
+        sys.exit(1)
+    c.execute(f"INSERT OR REPLACE INTO {table} (requisito_id, {col}) VALUES(?,?)", (rid, valor))
+    c.commit()
+    print(f"{rid} -> {table}.{col} = {valor}")
+
+
+def link_adr(rid: str, adr_id: str) -> None:
+    c = conn()
+    if not c.execute("SELECT id FROM adrs WHERE id=?", (adr_id,)).fetchone():
+        print(f"ADR inexistente: {adr_id}")
+        sys.exit(1)
+    link(rid, "requisito_adr", "adr_id", adr_id)
+    # también actualizar requisitos.adr_id
+    c.execute("UPDATE requisitos SET adr_id=? WHERE id=?", (adr_id, rid))
+    c.commit()
+    print(f"{rid} -> ADR {adr_id}")
+
+
+def reify() -> None:
+    import subprocess
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "generate.py")])
+    sys.exit(r.returncode)
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if not args:
+        print(__doc__)
+        sys.exit(2)
+    cmd = args[0]
+    if cmd == "req-set" and len(args) == 3:
+        req_set(args[1], args[2])
+    elif cmd == "req-link-diseno" and len(args) == 3:
+        link(args[1], "requisito_diseno", "componente", args[2])
+    elif cmd == "req-link-test" and len(args) == 3:
+        link(args[1], "requisito_test", "test_ref", args[2])
+    elif cmd == "req-link-adr" and len(args) == 3:
+        link_adr(args[1], args[2])
+    elif cmd == "reify":
+        reify()
+    else:
+        print(__doc__)
+        sys.exit(2)
