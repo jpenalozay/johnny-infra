@@ -109,11 +109,15 @@ END;
 $$;
 
 -- Consolidación (summarización, SOTA Letta/Redis "FIFO + recursive summary"): guarda el
--- resumen de la conversación y marca como consolidados los mensajes anteriores a los últimos N.
+-- resumen de la conversación y marca como consolidados EXACTAMENTE los mensajes con ts <= p_hasta_ts
+-- (los que el llamador leyó y resumió). Evita la race: un mensaje nuevo llegado durante el resumen
+-- (ts > p_hasta_ts) NO se marca. Clave completa (project_id, area_id, thread_id) también para root.
 CREATE OR REPLACE FUNCTION memoria.set_resumen(
-    p_thread_id TEXT,
-    p_resumen   TEXT,
-    p_recientes INT DEFAULT 20
+    p_thread_id  TEXT,
+    p_resumen    TEXT,
+    p_hasta_ts   TIMESTAMPTZ,
+    p_project_id TEXT,
+    p_area_id    TEXT
 )
 RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
 DECLARE
@@ -124,19 +128,18 @@ BEGIN
     IF NOT FOUND THEN
         RAISE EXCEPTION 'identidad no mapeada (fail-closed)';
     END IF;
-    IF r.es_root THEN
-        SELECT id INTO cid FROM memoria.conversaciones WHERE thread_id = p_thread_id;
-    ELSE
-        SELECT id INTO cid FROM memoria.conversaciones
-        WHERE thread_id = p_thread_id AND project_id = r.project_id AND area_id = ANY(r.area_ids);
+    IF NOT r.es_root THEN
+        IF p_area_id <> ANY(r.area_ids) OR p_project_id <> r.project_id THEN
+            RAISE EXCEPTION 'área/proyecto no autorizado para esta identidad';
+        END IF;
     END IF;
+    SELECT id INTO cid FROM memoria.conversaciones
+    WHERE project_id = p_project_id AND area_id = p_area_id AND thread_id = p_thread_id;
     IF cid IS NULL THEN
         RAISE EXCEPTION 'conversación fuera del scope de esta identidad';
     END IF;
     UPDATE memoria.conversaciones SET resumen = p_resumen, resumen_at = now() WHERE id = cid;
     UPDATE memoria.mensajes SET consolidado = true
-    WHERE conversacion_id = cid AND id NOT IN (
-        SELECT id FROM memoria.mensajes WHERE conversacion_id = cid ORDER BY ts DESC LIMIT p_recientes
-    );
+    WHERE conversacion_id = cid AND ts <= p_hasta_ts;
 END;
 $$;

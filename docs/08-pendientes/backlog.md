@@ -136,6 +136,24 @@ Pendientes de DISEÑO (requieren decisión de Johnny — no se tocan sin confirm
       idénticos), pero frágil: si alguien edita `docs/*/x.md` a mano, el ETL lo captura y docs/ deja de ser proyección pura.
       Decisión pendiente: congelar prosa en snapshot (estricto ADR-0007) o construir un editor de bloques en state.db.
 
+### 12. Hallazgos décimo hombre gpt-5.4 sobre memoria SOTA (2026-11-06)
+
+Corregidos (commit siguiente):
+- [x] Race en consolidación → `set_resumen` marca por `ts <= cutoff` exacto (no "últimos N"); test de race.
+- [x] `set_resumen` root sub-keyed por thread_id → clave completa `(project_id, area_id, thread_id)`.
+- [x] Temporalidad partida → `invalidar()` retracta también `chunks`.
+- [x] Test flaky/tautológico → limpieza de fixtures + conflicto verifica ref exacto.
+- [x] REQ-MEM-02 (temporalidad) → `satisfied` en mapeo.py + ADR-0015 creado.
+
+Límites honestos documentados (NO son bugs mecánicos; requieren decisión si se quiere más):
+- [ ] **HMAC Valkey no resiste atacante local** — el secreto vive en el proceso que expone `_signar`.
+      Protege contra forja/corrupción ciega. Para integridad frente a actor local: firmar fuera del proceso
+      o separar secreto/servicio (Fase 2). Documentado en ADR-0015.
+- [ ] **Detección de conflicto evadible por paráfrasis** (umbral cosine 0.95 fijo) — para robustez real,
+      comparación por sujeto/slot/tipo + paso simbólico (MOSAIC completo), no solo cosine. Fase 2.
+- [ ] **Working-memory TTL** (ADR-0013 15m-4h) sigue sin implementar — Valkey conv:* usa TTL 24h fijo.
+- [ ] Endurecer `read()`: `except Exception: msgs=[]` no loggea la causa del fallo de Valkey.
+
 ---
 
 ## Nota de método

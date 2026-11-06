@@ -51,10 +51,10 @@ MAPEO = {
         "disenos": ["schema_memoria.sql", "schema_conversacion.sql", "memoria.py", "conversacion.py"],
         "tests": ["test_memoria.py", "test_conversacion.py", "test_integracion.py"],
     },
-    "REQ-MEM-02": {  # temporalidad valid_at/invalid_at NO implementada aún
-        "estado": "draft",
-        "disenos": [],
-        "tests": [],
+    "REQ-MEM-02": {  # temporalidad valid_at/invalid_at + invalidar() con scope (implementado)
+        "estado": "satisfied",
+        "disenos": ["schema_memoria.sql", "memoria.py"],
+        "tests": ["test_memoria_sota.py"],
     },
     "REQ-MEM-03": {  # dedup sí; híbrido BM25 pendiente
         "estado": "approved",

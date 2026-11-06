@@ -116,12 +116,35 @@ class TestConsolidacion(unittest.TestCase):
                                       resumidor=lambda t: "X")
         self.assertIsNone(res)
 
+    def test_consolidar_race_safe(self):
+        """Un mensaje llegado DURANTE el resumen (ts > cutoff) NO debe marcarse consolidado."""
+        tid = _tid("t-race")
+        for i in range(25):
+            conversacion.add(f"mensaje {i}", "yony", tid, "general", "telegram")
+
+        def resumidor_race(texto):
+            # simula la race: llega un mensaje nuevo mientras se resume
+            conversacion.add("mensaje-nuevo-durante-resumen", "yony", tid, "general", "telegram")
+            return "RESUMEN-RACE"
+
+        conversacion.consolidar("yony", tid, "general", max_recientes=20, resumidor=resumidor_race)
+        with _admin() as c:
+            n = c.execute(
+                "SELECT COUNT(*) FROM memoria.mensajes WHERE consolidado=true "
+                "AND contenido='mensaje-nuevo-durante-resumen'"
+            ).fetchone()[0]
+        self.assertEqual(n, 0, "el mensaje llegado durante el resumen NO debe marcarse consolidado")
+
 
 class TestExtraccionYConflicto(unittest.TestCase):
+    def setUp(self):
+        # limpiar hechos residuales de corridas previas (BD compartida → evita flaky)
+        with _admin() as c:
+            c.execute("DELETE FROM memoria.entidades WHERE estado='hecho' AND ref LIKE 'hecho-%'")
+
     def test_extraer_hecho_crea_entidad(self):
         uid = uuid.uuid4().hex[:8]
         ref = f"hecho-{uid}"
-        # contenido único por corrida (evita autocontradicción con hechos de corridas previas)
         contenido = f"la mascota del operador se llama Rocky{uid} y es un golden retriever"
         conf = memoria.extraer_hecho("yony", ref, "hecho", "general", "johnny-engineering", contenido)
         self.assertIsNone(conf)
@@ -135,7 +158,7 @@ class TestExtraccionYConflicto(unittest.TestCase):
                               "el operador prefiere respuestas concisas")
         conf = memoria.extraer_hecho("yony", ref2, "hecho", "general", "johnny-engineering",
                                      "el operador prefiere respuestas concisas y directas")
-        self.assertIsNotNone(conf, "un hecho semánticamente idéntico debe marcar conflicto")
+        self.assertEqual(conf, ref1, "el conflicto debe señalar exactamente el vecino recién insertado")
 
 
 class TestCoreMemory(unittest.TestCase):

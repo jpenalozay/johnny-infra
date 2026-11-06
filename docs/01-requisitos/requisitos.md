@@ -12,7 +12,7 @@
 
 ### Dominio: memoria (MEM)
 - **REQ-MEM-01** — Memoria persistente de grafo + vectorial + conversacional para agentes. Origen SOL-001. (Must) `satisfied`
-- **REQ-MEM-02** — Temporalidad (`valid_at`/`invalid_at`) y borrado/corrección de hechos. Origen SOL-001. (Must) `draft`
+- **REQ-MEM-02** — Temporalidad (`valid_at`/`invalid_at`) y borrado/corrección de hechos. Origen SOL-001. (Must) `satisfied`
 - **REQ-MEM-03** — Extracción ADD-only con dedup (xxhash) y recuperación híbrida (semántico+BM25+entidad). Origen SOL-001. (Must) `approved`
 
 ### Dominio: no-envío-a-nube (INT)

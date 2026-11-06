@@ -130,7 +130,7 @@ def init() -> None:
             role = _db_role(sub)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.leer_conversacion(text, int) TO " + role)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.add_mensaje(text, text, text, text, text, text, vector) TO " + role)
-            conn.execute("GRANT EXECUTE ON FUNCTION memoria.set_resumen(text, text, int) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.set_resumen(text, text, timestamptz, text, text) TO " + role)
         print("[ok] schema conversación + leer_conversacion/add_mensaje (session_user) aplicados")
 
 
@@ -226,22 +226,28 @@ def consolidar(sub: str, thread_id: str, area: str | None, max_recientes: int = 
 
     Devuelve el resumen, o None si no hay nada que consolidar. El resumidor es inyectable
     (por defecto usa DeepSeek; los tests pasan un lambda determinista).
+
+    Race-safe: captura el ts del último mensaje resumido ANTES de resumir y pasa ese cutoff
+    a set_resumen; un mensaje nuevo llegado durante el resumen (ts > cutoff) NO se marca.
     """
     area_id = _get_area(sub, area)
+    proj = _permitidos(sub)["projects"]
+    proj = proj[0] if proj and proj[0] != "*" else "johnny-engineering"
     with _conn(sub) as conn:
         res = conn.execute(
-            "SELECT rol, contenido FROM memoria.leer_conversacion(%s, 1000)", (thread_id,)
+            "SELECT rol, contenido, ts FROM memoria.leer_conversacion(%s, 1000)", (thread_id,)
         ).fetchall()
-    msgs = [{"rol": r[0], "contenido": r[1]} for r in res]
+    msgs = [{"rol": r[0], "contenido": r[1], "ts": r[2]} for r in res]
     if len(msgs) <= max_recientes:
         print(f"[ok] nada que consolidar ({len(msgs)} mensajes <= {max_recientes})")
         return None
     viejos = msgs[:-max_recientes]
+    hasta_ts = viejos[-1]["ts"]  # cutoff: el ts del último mensaje efectivamente resumido
     texto = "\n".join(f"[{m['rol']}] {m['contenido']}" for m in viejos)
     resumen = resumidor(texto) if resumidor else _resumen_llm(texto)
     with _conn(sub) as conn:
-        conn.execute("SELECT memoria.set_resumen(%s, %s, %s)",
-                     (thread_id, resumen, max_recientes))
+        conn.execute("SELECT memoria.set_resumen(%s, %s, %s, %s, %s)",
+                     (thread_id, resumen, hasta_ts, proj, area_id))
     print(f"[ok] {len(viejos)} mensajes consolidados en resumen")
     return resumen
 

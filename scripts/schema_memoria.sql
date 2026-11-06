@@ -113,11 +113,15 @@ BEGIN
     END IF;
     IF r.es_root THEN
         UPDATE memoria.entidades SET invalid_at = now() WHERE ref = p_ref;
+        GET DIAGNOSTICS n = ROW_COUNT;
+        UPDATE memoria.chunks SET invalid_at = now() WHERE ref = p_ref;
     ELSE
         UPDATE memoria.entidades SET invalid_at = now()
         WHERE ref = p_ref AND project_id = r.project_id AND area_ids && r.area_ids;
+        GET DIAGNOSTICS n = ROW_COUNT;
+        UPDATE memoria.chunks SET invalid_at = now()
+        WHERE ref = p_ref AND project_id = r.project_id AND area_ids && r.area_ids;
     END IF;
-    GET DIAGNOSTICS n = ROW_COUNT;
     IF n = 0 THEN
         RAISE EXCEPTION 'ref % fuera del scope de esta identidad', p_ref;
     END IF;
