@@ -48,8 +48,9 @@ def _audit(actor: str, action: str, entity: str, detail: str = "") -> None:
     try:
         audit.append(actor, action, "REQ" if entity.startswith("REQ-") else "STATE",
                      entity, detail)
-    except Exception:
-        pass  # la auditoría no debe bloquear la mutación del estado
+    except Exception as e:
+        # la auditoría no debe bloquear la mutación, pero SÍ debe ser visible (gobernanza)
+        print(f"[warn] auditoría no disponible: {e}", file=sys.stderr)
 
 
 def req_set(rid: str, nuevo: str) -> None:
@@ -57,28 +58,31 @@ def req_set(rid: str, nuevo: str) -> None:
         print(f"estado inválido: {nuevo} (válidos: {sorted(STATES)})")
         sys.exit(2)
     c = conn()
-    cur = c.execute("SELECT estado FROM requisitos WHERE id=?", (rid,)).fetchone()
-    if not cur:
-        print(f"requisito inexistente: {rid}")
-        sys.exit(1)
-    actual = cur["estado"]
-    if nuevo not in LEGAL_TRANSITIONS.get(actual, set()):
-        print(f"transición ilegal: {actual} -> {nuevo}")
-        sys.exit(1)
-    # validación de invariantes: aprobar requiere diseño; satisfacer requiere test
-    if nuevo == "approved":
-        nd = c.execute("SELECT COUNT(*) FROM requisito_diseno WHERE requisito_id=?", (rid,)).fetchone()[0]
-        if nd == 0:
-            print(f"no se puede pasar a approved: {rid} no tiene diseño (usa req-link-diseno primero)")
+    try:
+        cur = c.execute("SELECT estado FROM requisitos WHERE id=?", (rid,)).fetchone()
+        if not cur:
+            print(f"requisito inexistente: {rid}")
             sys.exit(1)
-    if nuevo == "satisfied":
-        nt = c.execute("SELECT COUNT(*) FROM requisito_test WHERE requisito_id=?", (rid,)).fetchone()[0]
-        if nt == 0:
-            print(f"no se puede pasar a satisfied: {rid} no tiene test (usa req-link-test primero)")
+        actual = cur["estado"]
+        if nuevo not in LEGAL_TRANSITIONS.get(actual, set()):
+            print(f"transición ilegal: {actual} -> {nuevo}")
             sys.exit(1)
-    c.execute("UPDATE requisitos SET estado=? WHERE id=?", (nuevo, rid))
-    _log(c, "info", "cli", f"requisito {rid} estado {actual}->{nuevo}")
-    c.commit()
+        # validación de invariantes: aprobar requiere diseño; satisfacer requiere test
+        if nuevo == "approved":
+            nd = c.execute("SELECT COUNT(*) FROM requisito_diseno WHERE requisito_id=?", (rid,)).fetchone()[0]
+            if nd == 0:
+                print(f"no se puede pasar a approved: {rid} no tiene diseño (usa req-link-diseno primero)")
+                sys.exit(1)
+        if nuevo == "satisfied":
+            nt = c.execute("SELECT COUNT(*) FROM requisito_test WHERE requisito_id=?", (rid,)).fetchone()[0]
+            if nt == 0:
+                print(f"no se puede pasar a satisfied: {rid} no tiene test (usa req-link-test primero)")
+                sys.exit(1)
+        c.execute("UPDATE requisitos SET estado=? WHERE id=?", (nuevo, rid))
+        _log(c, "info", "cli", f"requisito {rid} estado {actual}->{nuevo}")
+        c.commit()
+    finally:
+        c.close()
     _audit("cli", "req-set", rid, f"{actual}->{nuevo}")
     print(f"{rid}: {actual} -> {nuevo}")
 

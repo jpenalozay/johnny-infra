@@ -40,22 +40,26 @@ BEGIN
     END IF;
     IF r.es_root THEN
         RETURN QUERY
-            SELECT m.rol, m.contenido, m.ts, c.canal, c.area_id
-            FROM memoria.mensajes m
-            JOIN memoria.conversaciones c ON c.id = m.conversacion_id
-            WHERE c.thread_id = p_thread_id
-            ORDER BY m.ts DESC
-            LIMIT p_limit;
+            SELECT * FROM (
+                SELECT m.rol, m.contenido, m.ts, c.canal, c.area_id
+                FROM memoria.mensajes m
+                JOIN memoria.conversaciones c ON c.id = m.conversacion_id
+                WHERE c.thread_id = p_thread_id
+                ORDER BY m.ts DESC
+                LIMIT p_limit
+            ) sub ORDER BY ts ASC;
     ELSE
         RETURN QUERY
-            SELECT m.rol, m.contenido, m.ts, c.canal, c.area_id
-            FROM memoria.mensajes m
-            JOIN memoria.conversaciones c ON c.id = m.conversacion_id
-            WHERE c.thread_id = p_thread_id
-              AND c.area_id = ANY(r.area_ids)
-              AND c.project_id = r.project_id
-            ORDER BY m.ts DESC
-            LIMIT p_limit;
+            SELECT * FROM (
+                SELECT m.rol, m.contenido, m.ts, c.canal, c.area_id
+                FROM memoria.mensajes m
+                JOIN memoria.conversaciones c ON c.id = m.conversacion_id
+                WHERE c.thread_id = p_thread_id
+                  AND c.area_id = ANY(r.area_ids)
+                  AND c.project_id = r.project_id
+                ORDER BY m.ts DESC
+                LIMIT p_limit
+            ) sub ORDER BY ts ASC;
     END IF;
 END;
 $$;
@@ -69,7 +73,8 @@ ALTER TABLE memoria.conversaciones FORCE ROW LEVEL SECURITY;
 ALTER TABLE memoria.mensajes      FORCE ROW LEVEL SECURITY;
 
 -- UNIQUE para upsert atómico (cierra el race de conversaciones duplicadas)
-ALTER TABLE memoria.conversaciones ADD CONSTRAINT uq_conv_area_thread UNIQUE (area_id, thread_id);
+-- Incluye project_id: dos proyectos con el mismo area_id+thread_id NO deben mezclarse.
+ALTER TABLE memoria.conversaciones ADD CONSTRAINT uq_conv_area_thread UNIQUE (project_id, area_id, thread_id);
 
 -- Escritura SECURITY DEFINER: valida el área/proyecto contra session_user y escribe atómico.
 CREATE OR REPLACE FUNCTION memoria.add_mensaje(
@@ -92,8 +97,9 @@ BEGIN
     END IF;
     INSERT INTO memoria.conversaciones (area_id, project_id, canal, thread_id)
     VALUES (p_area_id, p_project_id, p_canal, p_thread_id)
-    ON CONFLICT (area_id, thread_id) DO NOTHING;
-    SELECT id INTO cid FROM memoria.conversaciones WHERE area_id = p_area_id AND thread_id = p_thread_id;
+    ON CONFLICT (project_id, area_id, thread_id) DO NOTHING;
+    SELECT id INTO cid FROM memoria.conversaciones
+    WHERE project_id = p_project_id AND area_id = p_area_id AND thread_id = p_thread_id;
     INSERT INTO memoria.mensajes (conversacion_id, rol, contenido, embedding)
     VALUES (cid, p_rol, p_contenido, p_emb);
 END;

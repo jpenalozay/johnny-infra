@@ -70,6 +70,7 @@ def check() -> tuple[int, list[str]]:
         violations.append(f"SOL {r['id']} sin requisitos -> FAIL")
 
     total = c.execute("SELECT COUNT(*) FROM requisitos").fetchone()[0]
+    c.close()
     return total, violations
 
 
@@ -89,6 +90,7 @@ def impact(rid: str) -> None:
         print(f"  - diseño: {row['componente']}")
     for row in c.execute("SELECT test_ref FROM requisito_test WHERE requisito_id=?", (rid,)):
         print(f"  - test: {row['test_ref']}")
+    c.close()
 
 
 if __name__ == "__main__":

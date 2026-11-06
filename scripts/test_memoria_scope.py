@@ -98,10 +98,37 @@ class TestScopePositivoNegativo(unittest.TestCase):
 
 
 class TestFailClosed(unittest.TestCase):
-    def test_rol_no_mapeado_devuelve_vacio(self):
-        # conectar como un rol sin db_role en identidades => fail-closed (0 filas)
-        # usamos el rol 'memoria_app' viejo (si existe) o comprobamos que no hay escalada
-        pass  # cubierto en test_seguridad_ext
+    def test_rol_sin_mapeo_identidades_devuelve_vacio(self):
+        """Fail-closed REAL: un rol con EXECUTE pero SIN fila en identidades obtiene 0 filas
+        (no error, no datos ajenos). Reemplaza al anterior placeholder 'pass'."""
+        import secrets
+        from psycopg import sql
+        role = "memoria_ghost_test"
+        pw = secrets.token_urlsafe(16)
+        with _admin() as c:
+            try:
+                c.execute("DROP OWNED BY " + role)
+            except psycopg.errors.UndefinedObject:
+                pass
+            c.execute("DROP ROLE IF EXISTS " + role)
+            c.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}")
+                      .format(sql.Identifier(role), sql.Literal(pw)))
+            c.execute("GRANT USAGE ON SCHEMA memoria TO " + role)
+            c.execute("GRANT EXECUTE ON FUNCTION memoria.buscar(vector, int) TO " + role)
+        try:
+            with psycopg.connect(f"postgresql://{role}:{pw}@127.0.0.1:5432/irene",
+                                 autocommit=True) as conn:
+                n = conn.execute(
+                    "SELECT COUNT(*) FROM memoria.buscar(%s::vector, 200)", (VEC,)
+                ).fetchone()[0]
+            self.assertEqual(n, 0, "rol sin fila en identidades debe obtener 0 filas (fail-closed)")
+        finally:
+            with _admin() as c:
+                try:
+                    c.execute("DROP OWNED BY " + role)
+                except psycopg.errors.UndefinedObject:
+                    pass
+                c.execute("DROP ROLE IF EXISTS " + role)
 
 
 if __name__ == "__main__":

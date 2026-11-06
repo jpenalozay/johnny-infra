@@ -28,6 +28,7 @@ SUITES = [
     ("test_conversacion_ext.py", True),
     ("test_seguridad_ext.py", True),
     ("test_endurecimiento_ext.py", True),
+    ("test_regresiones_fix.py", True),
     ("test_integracion.py", True),
 ]
 

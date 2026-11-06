@@ -15,9 +15,12 @@ CREATE TABLE IF NOT EXISTS memoria.cache_semantica (
 );
 CREATE INDEX IF NOT EXISTS idx_cache_emb ON memoria.cache_semantica USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS idx_cache_area ON memoria.cache_semantica (area_id, project_id);
+-- UNIQUE por prompt: evita duplicados bajo escritura concurrente y permite UPSERT.
+ALTER TABLE memoria.cache_semantica ADD CONSTRAINT uq_cache_prompt UNIQUE (area_id, project_id, prompt_hash);
 
 -- Función SECURITY DEFINER: lookup semántico con scope aplicado internamente.
 -- Devuelve la respuesta cacheada si cosine >= p_umbral DENTRO del área permitida; si no, NULL.
+-- Deterministica (distancia, luego ts DESC) e incrementa hit_count en el acierto.
 CREATE OR REPLACE FUNCTION memoria.cache_lookup(
     p_emb vector,
     p_umbral FLOAT8 DEFAULT 0.95
@@ -26,27 +29,34 @@ RETURNS TABLE(respuesta TEXT, score FLOAT8)
 LANGUAGE plpgsql SECURITY DEFINER AS $$
 DECLARE
     r memoria.identidades%ROWTYPE;
+    best_id BIGINT;
+    best_resp TEXT;
+    best_score FLOAT8;
 BEGIN
     SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
     IF NOT FOUND THEN
         RETURN;  -- fail-closed
     END IF;
     IF r.es_root THEN
-        RETURN QUERY
-            SELECT cs.respuesta, 1 - (cs.embedding <=> p_emb) AS score
-            FROM memoria.cache_semantica cs
-            WHERE 1 - (cs.embedding <=> p_emb) >= p_umbral
-            ORDER BY cs.embedding <=> p_emb
-            LIMIT 1;
+        SELECT cs.id, cs.respuesta, 1 - (cs.embedding <=> p_emb)
+        INTO best_id, best_resp, best_score
+        FROM memoria.cache_semantica cs
+        WHERE 1 - (cs.embedding <=> p_emb) >= p_umbral
+        ORDER BY cs.embedding <=> p_emb, cs.ts DESC
+        LIMIT 1;
     ELSE
-        RETURN QUERY
-            SELECT cs.respuesta, 1 - (cs.embedding <=> p_emb) AS score
-            FROM memoria.cache_semantica cs
-            WHERE cs.project_id = r.project_id
-              AND cs.area_id = ANY(r.area_ids)
-              AND 1 - (cs.embedding <=> p_emb) >= p_umbral
-            ORDER BY cs.embedding <=> p_emb
-            LIMIT 1;
+        SELECT cs.id, cs.respuesta, 1 - (cs.embedding <=> p_emb)
+        INTO best_id, best_resp, best_score
+        FROM memoria.cache_semantica cs
+        WHERE cs.project_id = r.project_id
+          AND cs.area_id = ANY(r.area_ids)
+          AND 1 - (cs.embedding <=> p_emb) >= p_umbral
+        ORDER BY cs.embedding <=> p_emb, cs.ts DESC
+        LIMIT 1;
+    END IF;
+    IF best_id IS NOT NULL THEN
+        UPDATE memoria.cache_semantica SET hit_count = hit_count + 1 WHERE id = best_id;
+        RETURN QUERY SELECT best_resp, best_score;
     END IF;
 END;
 $$;
@@ -76,6 +86,9 @@ BEGIN
         END IF;
     END IF;
     INSERT INTO memoria.cache_semantica (area_id, project_id, prompt_hash, query, respuesta, embedding)
-    VALUES (p_area_id, p_project_id, p_prompt_hash, p_query, p_respuesta, p_emb);
+    VALUES (p_area_id, p_project_id, p_prompt_hash, p_query, p_respuesta, p_emb)
+    ON CONFLICT (area_id, project_id, prompt_hash)
+    DO UPDATE SET query = EXCLUDED.query, respuesta = EXCLUDED.respuesta,
+                  embedding = EXCLUDED.embedding, ts = now();
 END;
 $$;

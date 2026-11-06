@@ -89,8 +89,8 @@ def _valkey():
     return redis.Redis.from_url(VALKEY_URL, password=pw, decode_responses=True)
 
 
-def _vkey(area_id: str, thread_id: str) -> str:
-    return f"conv:{area_id}:{thread_id}"
+def _vkey(project_id: str, area_id: str, thread_id: str) -> str:
+    return f"conv:{project_id}:{area_id}:{thread_id}"
 
 
 def init() -> None:
@@ -134,7 +134,7 @@ def add(contenido: str, sub: str, thread_id: str, area: str | None, canal: str, 
 
     try:
         v = _valkey()
-        key = _vkey(area_id, thread_id)
+        key = _vkey(proj, area_id, thread_id)
         v.rpush(key, json.dumps({"rol": rol, "contenido": contenido, "ts": time.time()}))
         v.ltrim(key, -50, -1)
         v.expire(key, 86400)
@@ -146,11 +146,13 @@ def add(contenido: str, sub: str, thread_id: str, area: str | None, canal: str, 
 
 def read(sub: str, thread_id: str, area: str | None) -> None:
     area_id = _get_area(sub, area)  # valida scope antes de tocar Valkey
+    proj = _permitidos(sub)["projects"]
+    proj = proj[0] if proj and proj[0] != "*" else "johnny-engineering"
 
     msgs = []
     try:
         v = _valkey()
-        msgs = v.lrange(_vkey(area_id, thread_id), 0, -1)
+        msgs = v.lrange(_vkey(proj, area_id, thread_id), 0, -1)
         msgs = [json.loads(m) for m in msgs]
     except Exception:
         msgs = []
