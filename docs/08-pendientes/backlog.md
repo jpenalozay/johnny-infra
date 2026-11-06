@@ -15,9 +15,9 @@
 - [ ] **Anclar head-hash de `trace.db` a git** — mitigar el límite honesto de ADR-0005
       (un actor con escritura al archivo puede recomputar la cadena). Opciones: commit del
       head-hash tras cada append, o firma.
-- [ ] **`cli.py` no debe tragar excepciones de auditoría** (`except Exception: pass`) —
-      si `trace.db` falla, la mutación se aplica sin registro y sin señal. Cambiar por
-      log + alerta (no bloquear, pero sí reportar).
+- [x] **`cli.py` no debe tragar excepciones de auditoría** — corregido: ahora loguea a stderr
+      (`[warn] auditoría no disponible: ...`) sin bloquear la mutación. También `req_set` cierra
+      la conexión con `try/finally`.
 - [ ] Reconciliar deriva auditoría↔estado: verificación que compare acciones `link` del
       event log contra tablas `requisito_*` y alerte si divergen.
 
@@ -107,6 +107,30 @@
 - [ ] Implementar semantic cache custom (tabla `cache_semantica` + lookup por área + cosine 0.90-0.95).
 - [ ] Crear tablas persistentes de conversación (`conversacion`/`mensaje`/`conversacion_state`) con RLS FORCE + `memoria.leer_conversacion()`.
 - [ ] Instrumentar `prompt_cache_hit_tokens`/`miss_tokens` de DeepSeek para medir ahorro del context caching.
+
+### 11. Hallazgos décimo hombre gpt-5.4 (2026-11-05) — corregidos y pendientes
+
+Corregidos (commit `8f77c80`):
+- [x] Colisión cross-project en conversaciones → `UNIQUE(project_id, area_id, thread_id)` + clave Valkey `conv:{project}:{area}:{thread}`.
+- [x] Dedupe de semantic cache → `UNIQUE(area_id, project_id, prompt_hash)` + `ON CONFLICT DO UPDATE`; `cache_lookup` determinista e incrementa `hit_count`.
+- [x] Orden hot/cold inconsistente → `leer_conversacion()` devuelve últimos N en orden ascendente (coincide con Valkey).
+- [x] Test no-op (`pass`) → reemplazado por fail-closed REAL (rol sin identidades ⇒ 0 filas).
+- [x] Fugas de conexión SQLite en `cli.py`/`trace_db.py`.
+
+Pendientes de DISEÑO (requieren decisión de Johnny — no se tocan sin confirmar):
+- [ ] **Valkey suplanta a Postgres (poisoning)** — el read-path confía en el hot cache sin validar
+      autenticidad; un mensaje forjado en Valkey se sirve aunque Postgres siga en 0. Opciones: MAC/firma
+      por entrada, validar contra Postgres en hit, o bajar el claim de ADR-0014 a "caché disciplinar".
+- [ ] **Bypass cross-tenant vía Valkey crudo** — la app niega el acceso, pero leer la clave Valkey directa
+      entrega el secreto. Requiere ACL por tenant o instancias separadas (Fase 2). Mismo espíritu que el P1 ya anotado.
+- [ ] **`pg_hba` trust dentro del contenedor** — `docker exec ... psql -U memoria_yony` entra SIN password
+      (colapsa el modelo de credencial única por rol); fuera del host SCRAM sí protege. Reforzar `local`/loopback.
+- [ ] **`scripts/pdp.py` NO existe** — ADR-0011/0013 lo citan como árbitro; el enforcement real es
+      SECURITY DEFINER + `session_user` + `control_access.json`. Reconciliar ADRs con la implementación real.
+- [ ] **ADR-0013 working-memory TTL** — el código usa TTL fijo 24h; el ADR describe 15m-4h por tipo. Alinear.
+- [ ] Pruebas débiles restantes: negativas vacías en `test_seguridad_ext` (sin fixture positivo local),
+      tests de integración que usan estado global (`COUNT(*) > 0`), `TestReusoConexion` no simula reuso real.
+- [ ] **End-truncation del audit log** — el hash chain NO detecta borrado del final; anclar head externo (git/signature).
 
 ---
 
