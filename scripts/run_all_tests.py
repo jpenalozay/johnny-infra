@@ -11,11 +11,28 @@ Uso:
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+
+
+def _cargar_env() -> None:
+    """Carga scripts/memoria.env en os.environ para que las suites Postgres no fallen sin source.
+
+    (El runner debe ser autocontenido: materializa el prerequisito de credenciales.)
+    """
+    env_file = ROOT / "memoria.env"
+    if not env_file.exists():
+        return
+    for line in env_file.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 # (archivo, usa_venv) — los de gobernanza corren con python del sistema; el resto con el venv
 SUITES = [
@@ -40,6 +57,7 @@ VENV_PY = "/home/jlpy/johnny/qdrant-venv/bin/python"
 
 
 def main() -> int:
+    _cargar_env()  # materializa credenciales para las suites Postgres/Valkey
     total = 0
     failures = 0
     for name, venv in SUITES:

@@ -8,6 +8,7 @@ Uso: python3 scripts/generate.py [outdir]   (default: generated/)
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -88,16 +89,16 @@ def gen_adrs(c) -> dict[str, str]:
 
 
 def gen_documentos(c) -> dict[str, str]:
-    # destino clave: ruta relativa al repo (no solo dentro de docs/)
+    # destino clave: ruta relativa al OUTDIR (no al repo) — evita escribir fuera de outdir
     mapping = {
-        "diseno": "docs/03-diseno/diseno.md",
-        "arquitectura": "docs/02-arquitectura/arquitectura.md",
-        "gobernanza": "docs/07-gobernanza/gobernanza.md",
-        "procesos": "docs/05-procesos/procesos.md",
-        "operaciones": "docs/06-operaciones/operaciones.md",
-        "desarrollo": "docs/04-desarrollo/desarrollo.md",
-        "readme": "docs/README.md",
-        "llms": "docs/llms.txt",
+        "diseno": "03-diseno/diseno.md",
+        "arquitectura": "02-arquitectura/arquitectura.md",
+        "gobernanza": "07-gobernanza/gobernanza.md",
+        "procesos": "05-procesos/procesos.md",
+        "operaciones": "06-operaciones/operaciones.md",
+        "desarrollo": "04-desarrollo/desarrollo.md",
+        "readme": "README.md",
+        "llms": "llms.txt",
     }
     out = {}
     rows = c.execute("SELECT tipo, contenido FROM documentos ORDER BY id").fetchall()
@@ -119,42 +120,62 @@ def slug(t: str) -> str:
     return keep[:40]
 
 
-def main() -> int:
-    # El generador escribe DIRECTO en docs/ (proyección autoritativa del estado en BD).
-    # Los .md de docs/ son build-artifacts gitignored, no editables a mano (ADR-0007).
-    outdir = Path(sys.argv[1]) if len(sys.argv) > 1 else DOCS
-    outdir.mkdir(exist_ok=True)
-    c = conn()
-
-    (outdir / "01-requisitos").mkdir(parents=True, exist_ok=True)
-    (outdir / "00-solicitudes").mkdir(parents=True, exist_ok=True)
-    (outdir / "adr").mkdir(parents=True, exist_ok=True)
+def _generar_a(tmp: Path, c) -> None:
+    """Escribe TODA la proyección a tmp (sin borrar el destino real todavía)."""
+    (tmp / "01-requisitos").mkdir(parents=True, exist_ok=True)
+    (tmp / "00-solicitudes").mkdir(parents=True, exist_ok=True)
+    (tmp / "adr").mkdir(parents=True, exist_ok=True)
     for sub in ("02-arquitectura", "03-diseno", "04-desarrollo", "05-procesos",
                 "06-operaciones", "07-gobernanza"):
-        (outdir / sub).mkdir(parents=True, exist_ok=True)
+        (tmp / sub).mkdir(parents=True, exist_ok=True)
 
-    # limpiar proyecciones ADR antiguas para evitar acumulación (living-doc estricta)
-    for old in (outdir / "adr").glob("*.md"):
-        old.unlink()
-
-    (outdir / "01-requisitos" / "requisitos.md").write_text(gen_requisitos(c), encoding="utf-8")
-    (outdir / "00-solicitudes" / "solicitudes.md").write_text(gen_solicitudes(c), encoding="utf-8")
-    # los ADRs se proyectan bajo adr/ (gen_adrs devuelve rutas "adr/NNNN-....md")
+    (tmp / "01-requisitos" / "requisitos.md").write_text(gen_requisitos(c), encoding="utf-8")
+    (tmp / "00-solicitudes" / "solicitudes.md").write_text(gen_solicitudes(c), encoding="utf-8")
     for rel, body in gen_adrs(c).items():
-        (outdir / rel).write_text(body, encoding="utf-8")
-    # los documentos de prosa van a rutas relativas al REPO (no a docs/)
+        (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp / rel).write_text(body, encoding="utf-8")
     for rel, body in gen_documentos(c).items():
-        dest = ROOT / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(body, encoding="utf-8")
+        (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp / rel).write_text(body, encoding="utf-8")
 
-    # verificación de round-trip
+
+def main() -> int:
+    # Generación ATÓMICA: escribe TODO a un directorio temporal y solo al final lo mueve al
+    # destino. Nunca borra docs/adr/*.md antes de tener la proyección completa (evita pérdida
+    # silenciosa si state.db está incompleto o la escritura falla a mitad).
+    import shutil
+    outdir = Path(sys.argv[1]) if len(sys.argv) > 1 else DOCS
+    tmp = outdir.parent / (outdir.name + ".tmp-gen")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True, exist_ok=True)
+    c = conn()
+
+    _generar_a(tmp, c)
+
+    # verificación de round-trip ANTES del swap (fail-fast sin tocar el destino)
     c2 = conn()
     n_req_db = c2.execute("SELECT COUNT(*) FROM requisitos").fetchone()[0]
-    gen_text = (outdir / "01-requisitos" / "requisitos.md").read_text(encoding="utf-8")
+    gen_text = (tmp / "01-requisitos" / "requisitos.md").read_text(encoding="utf-8")
     n_req_gen = gen_text.count("**REQ-")
+    c2.close()
+    if n_req_db != n_req_gen:
+        print(f"ABORTADO: round-trip DESCUADRE (BD={n_req_db}, generado={n_req_gen}); docs/ intacto.")
+        shutil.rmtree(tmp, ignore_errors=True)
+        return 1
+
+    # swap: mover tmp → outdir de forma atómica (os.replace por archivo, sin borrado previo)
+    outdir.mkdir(parents=True, exist_ok=True)
+    for p in tmp.rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(tmp)
+        dest = outdir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(p, dest)
+    shutil.rmtree(tmp, ignore_errors=True)
+
     print(f"Generado en {outdir}/")
-    print(f"Round-trip: REQ en BD={n_req_db}, REQ en .md generado={n_req_gen} -> {'OK' if n_req_db == n_req_gen else 'DESCUADRE'}")
+    print(f"Round-trip: REQ en BD={n_req_db}, REQ en .md generado={n_req_gen} -> OK")
     return 0
 
 

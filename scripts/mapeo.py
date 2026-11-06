@@ -84,9 +84,9 @@ MAPEO = {
         "tests": ["test_scripts.py"],
     },
     # ── no funcionales (NF) ─────────────────────────────────────────────────
-    "REQ-NF-01": {  # decisión de stack (ADR-0001), no hay test unitario; verificado por arquitectura
+    "REQ-NF-01": {  # decisión de stack (ADR-0001, por ID); no hay test unitario; verificado por arquitectura
         "estado": "approved",
-        "disenos": ["docs/adr/0001-stack-agentico-self-hosted-de-johnny.md"],
+        "disenos": ["ADR-0001"],
         "tests": [],
     },
     "REQ-NF-02": {

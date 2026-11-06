@@ -37,26 +37,37 @@ def check_drift_repo() -> list[str]:
     import mapeo
     viol: list[str] = []
 
+    # ids de ADR cargados en state.db (se usa en la validación de refs "ADR-" y en el drift)
+    c = conn()
+    ids_db = {r[0] for r in c.execute("SELECT id FROM adrs")}
+    c.close()
+
     # 1. artefactos fantasma en mapeo.py (referencias a archivos que no existen)
     for rid, m in mapeo.MAPEO.items():
         for ref in m.get("disenos", []) + m.get("tests", []):
+            if ref.startswith("ADR-"):
+                # referencia por ID de ADR (no filename): validar que esté en state.db
+                if ref not in ids_db:
+                    viol.append(f"mapeo[{rid}] referencia ADR inexistente en state.db: {ref}")
+                continue
             p = (ROOT / ref)
             if not p.exists() and not (ROOT / "scripts" / ref).exists():
                 viol.append(f"mapeo[{rid}] referencia artefacto inexistente: {ref}")
 
-    # 2. ADRs en disco vs state.db (drift bidireccional)
-    c = conn()
-    ids_db = {r[0] for r in c.execute("SELECT id FROM adrs")}
-    adrs_disco = set()
+    # 2. ADRs en disco vs state.db (drift bidireccional) + duplicados de ID
+    adrs_disco: dict[str, list[Path]] = {}
     import re
     for p in (ROOT / "docs" / "adr").glob("*.md"):
         m = re.search(r"\b(ADR-\d{4})\b", p.read_text(encoding="utf-8"))
         if m:
-            adrs_disco.add(m.group(1))
-    c.close()
-    for adr in adrs_disco - ids_db:
+            adrs_disco.setdefault(m.group(1), []).append(p)
+    for adr, paths in adrs_disco.items():
+        if len(paths) > 1:
+            viol.append(f"ADR {adr} duplicado en {len(paths)} archivos: "
+                        f"{', '.join(str(x.name) for x in paths)}")
+    for adr in adrs_disco.keys() - ids_db:
         viol.append(f"ADR {adr} en docs/adr/ pero AUSENTE en state.db (pipeline desactualizado)")
-    for adr in ids_db - adrs_disco:
+    for adr in ids_db - adrs_disco.keys():
         viol.append(f"ADR {adr} en state.db pero sin .md en docs/adr/ (proyección desactualizada)")
 
     return viol

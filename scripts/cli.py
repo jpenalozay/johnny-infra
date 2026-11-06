@@ -54,17 +54,20 @@ def _audit(actor: str, action: str, entity: str, detail: str = "") -> None:
 
 
 def _regenerate() -> None:
-    """Regenera la proyección docs/ desde state.db tras una mutación (best-effort).
+    """Regenera la proyección docs/ desde state.db tras una mutación.
 
-    La mutación ya está commiteada; si la regeneración falla, docs/ queda desactualizado
-    y se re-sincroniza con `pipeline.py` o `reify`. No debe bloquear la mutación.
+    La mutación ya está commiteada; si la regeneración falla, se reporta a stderr (no en
+    silencio) y docs/ queda desactualizado hasta re-sincronizar con pipeline.py o reify.
     """
     import subprocess
     try:
-        subprocess.run([sys.executable, str(ROOT / "scripts" / "generate.py")],
-                       cwd=ROOT, capture_output=True, timeout=30)
-    except Exception:
-        pass
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "generate.py")],
+                           cwd=ROOT, capture_output=True, timeout=30)
+        if r.returncode != 0:
+            print(f"[warn] regeneración de docs/ falló (exit {r.returncode}): "
+                  f"{(r.stderr or '').strip()[:200]}", file=sys.stderr)
+    except Exception as e:
+        print(f"[warn] regeneración de docs/ no disponible: {e}", file=sys.stderr)
 
 
 def req_set(rid: str, nuevo: str) -> None:
