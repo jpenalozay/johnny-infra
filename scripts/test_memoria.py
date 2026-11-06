@@ -48,7 +48,10 @@ class TestBusquedaSessionUser(unittest.TestCase):
 
     def test_empleado_aislado_no_ve_fuera_de_area(self):
         out = self._run("emp-mkt", "gobernanza arquitectura")
-        self.assertIn("→ 0 resultados", out)
+        # no debe ver ningún ref del corpus general/documental (no tautológico: verifica
+        # refs específicos que SÍ existen en otras áreas)
+        for bad in ["REQ-GOV-01", "REQ-SEC-01", "ADR-0000", "doc-3"]:
+            self.assertNotIn(bad, out, f"emp-mkt no debe ver {bad}")
 
     def test_desconocido_fail_closed(self):
         with self.assertRaises(SystemExit):

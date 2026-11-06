@@ -33,6 +33,30 @@ def run(fn, *a, **k):
 
 
 class TestIntegracion(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # inyectar datos de control para que el aislamiento sea discriminatorio (autocontenido)
+        import psycopg as _pg
+        with _pg.connect(memoria.ADMIN_CONN, autocommit=True) as c:
+            c.execute(
+                "INSERT INTO memoria.entidades (ref, tipo, project_id, area_ids, estado, contenido, embedding) "
+                "VALUES ('ctrl-mkt-1','ctrl','johnny-engineering',ARRAY['marketing'],'draft','x', %s::vector) "
+                "ON CONFLICT (ref) DO UPDATE SET area_ids=EXCLUDED.area_ids",
+                ([0.01] * 384,),
+            )
+            c.execute(
+                "INSERT INTO memoria.entidades (ref, tipo, project_id, area_ids, estado, contenido, embedding) "
+                "VALUES ('ctrl-general-1','ctrl','johnny-engineering',ARRAY['general'],'draft','x', %s::vector) "
+                "ON CONFLICT (ref) DO UPDATE SET area_ids=EXCLUDED.area_ids",
+                ([0.01] * 384,),
+            )
+
+    @classmethod
+    def tearDownClass(cls):
+        import psycopg as _pg
+        with _pg.connect(memoria.ADMIN_CONN, autocommit=True) as c:
+            c.execute("DELETE FROM memoria.entidades WHERE ref LIKE 'ctrl-%'")
+
     def test_flujo_completo_root(self):
         # 1) semantic search
         out_search = run(memoria.search, "gobernanza decisiones", "yony")
@@ -54,10 +78,12 @@ class TestIntegracion(unittest.TestCase):
         self.assertEqual(respuesta, "motor vectorial")
 
     def test_aislamiento_cross_capa(self):
-        """emp-mkt (marketing/docs) NO debe ver datos del área 'general' en NINGUNA capa."""
-        # semántica
+        """emp-mkt (marketing/docs) NO debe ver datos del área 'general' en NINGUNA capa,
+        pero SÍ debe ver su propio dato de marketing (aislamiento discriminatorio)."""
+        # semántica: ve su marketing, NO ve general
         out1 = run(memoria.search, "gobernanza", "emp-mkt")
-        self.assertIn("→ 0 resultados", out1)
+        self.assertIn("ctrl-mkt-1", out1, "emp-mkt debe ver su dato de marketing")
+        self.assertNotIn("ctrl-general-1", out1, "emp-mkt NO debe ver área general")
         # conversación (área general no autorizada)
         with self.assertRaises(SystemExit):
             conversacion.read("emp-mkt", "t-integ", "general")
