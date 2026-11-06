@@ -94,7 +94,7 @@ BEGIN
         RAISE EXCEPTION 'identidad no mapeada (fail-closed)';
     END IF;
     IF NOT r.es_root THEN
-        IF p_area_id <> ANY(r.area_ids) OR p_project_id <> r.project_id THEN
+        IF NOT (p_area_id = ANY(r.area_ids)) OR p_project_id <> r.project_id THEN
             RAISE EXCEPTION 'área/proyecto no autorizado para esta identidad';
         END IF;
     END IF;
@@ -129,7 +129,7 @@ BEGIN
         RAISE EXCEPTION 'identidad no mapeada (fail-closed)';
     END IF;
     IF NOT r.es_root THEN
-        IF p_area_id <> ANY(r.area_ids) OR p_project_id <> r.project_id THEN
+        IF NOT (p_area_id = ANY(r.area_ids)) OR p_project_id <> r.project_id THEN
             RAISE EXCEPTION 'área/proyecto no autorizado para esta identidad';
         END IF;
     END IF;

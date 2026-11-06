@@ -128,6 +128,10 @@ BEGIN
     IF n = 0 THEN
         RAISE EXCEPTION 'ref % fuera del scope de esta identidad', p_ref;
     END IF;
+    -- retractar también las aristas conectadas a la entidad invalidada (grafo temporal coherente)
+    UPDATE memoria.aristas SET invalid_at = now()
+    WHERE origen_id IN (SELECT id FROM memoria.entidades WHERE ref = p_ref)
+       OR destino_id IN (SELECT id FROM memoria.entidades WHERE ref = p_ref);
 END;
 $$;
 
@@ -204,8 +208,17 @@ BEGIN
     SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
     IF NOT FOUND THEN RAISE EXCEPTION 'identidad no mapeada (fail-closed)'; END IF;
     IF NOT r.es_root THEN
-        IF p_area_id <> ANY(r.area_ids) OR p_project_id <> r.project_id THEN
+        IF NOT (p_area_id = ANY(r.area_ids)) OR p_project_id <> r.project_id THEN
             RAISE EXCEPTION 'área/proyecto no autorizado para esta identidad';
+        END IF;
+    END IF;
+    -- conflicto_con debe apuntar a un ref del MISMO project+área (evita conflicto cross-proyecto)
+    IF p_conflicto_con IS NOT NULL THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM memoria.entidades WHERE ref = p_conflicto_con
+              AND project_id = p_project_id AND p_area_id = ANY(area_ids)
+        ) THEN
+            RAISE EXCEPTION 'conflicto_con % fuera del scope de este hecho', p_conflicto_con;
         END IF;
     END IF;
     INSERT INTO memoria.entidades
@@ -234,6 +247,18 @@ BEGIN
         IF src.project_id <> r.project_id OR NOT (src.area_ids && r.area_ids) THEN
             RAISE EXCEPTION 'origen fuera del scope de esta identidad';
         END IF;
+        -- el DESTINO también debe estar en el scope (evita escribir en un hecho ajeno)
+        IF NOT EXISTS (
+            SELECT 1 FROM memoria.entidades WHERE ref = p_destino
+              AND project_id = r.project_id AND area_ids && r.area_ids
+        ) THEN
+            RAISE EXCEPTION 'destino fuera del scope de esta identidad';
+        END IF;
+    END IF;
+    -- advisory lock por par + idempotencia (race-safe: un merge concurrente no duplica)
+    PERFORM pg_advisory_xact_lock(hashtext(p_origen || ':' || p_destino));
+    IF EXISTS (SELECT 1 FROM memoria.entidades WHERE ref = p_origen AND invalid_at IS NOT NULL) THEN
+        RETURN;  -- ya fusionado por una carrera previa
     END IF;
     UPDATE memoria.entidades SET contenido = contenido || E'\n' || src.contenido WHERE ref = p_destino;
     GET DIAGNOSTICS n = ROW_COUNT;
@@ -244,7 +269,8 @@ END;
 $$;
 
 -- Consolidación offline de memorias redundantes (SOTA Hybrid Curation-Consolidation):
--- fusiona entidades vigentes del mismo tipo con cosine >= umbral dentro del scope.
+-- fusiona SOLO duplicados exactos (mismo texto) y marca conflicto en similares-distintos,
+-- sin mezclar contradicciones. Umbral validado [0,1]. Scope en ambos lados. Race-safe (advisory lock).
 CREATE OR REPLACE FUNCTION memoria.consolidar(p_umbral FLOAT8 DEFAULT 0.97)
 RETURNS INT LANGUAGE plpgsql SECURITY DEFINER AS $$
 DECLARE
@@ -254,19 +280,27 @@ DECLARE
 BEGIN
     SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
     IF NOT FOUND THEN RAISE EXCEPTION 'identidad no mapeada (fail-closed)'; END IF;
+    IF p_umbral < 0 OR p_umbral > 1 THEN
+        RAISE EXCEPTION 'umbral debe estar en [0,1] (recibido %)', p_umbral;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtext('memoria_consolidar'));
     FOR par IN
-        SELECT a.ref AS origen, b.ref AS destino
+        SELECT a.ref AS origen, b.ref AS destino, a.contenido AS ca, b.contenido AS cb
         FROM memoria.entidades a JOIN memoria.entidades b ON a.id < b.id
         WHERE a.invalid_at IS NULL AND b.invalid_at IS NULL
           AND a.estado = 'hecho' AND b.estado = 'hecho' AND a.tipo = b.tipo
           AND 1 - (a.embedding <=> b.embedding) >= p_umbral
-          AND (r.es_root OR (a.project_id = r.project_id AND a.area_ids && r.area_ids))
+          AND (r.es_root OR (a.project_id = r.project_id AND a.area_ids && r.area_ids
+                             AND b.project_id = r.project_id AND b.area_ids && r.area_ids))
     LOOP
-        UPDATE memoria.entidades SET contenido = contenido || E'\n' ||
-            (SELECT contenido FROM memoria.entidades WHERE ref = par.origen)
-        WHERE ref = par.destino;
-        UPDATE memoria.entidades SET invalid_at = now() WHERE ref = par.origen;
-        UPDATE memoria.chunks    SET invalid_at = now() WHERE ref = par.origen;
+        IF par.ca = par.cb THEN
+            -- redundante EXACTO → fusionar (invalidar origen)
+            UPDATE memoria.entidades SET invalid_at = now() WHERE ref = par.origen;
+            UPDATE memoria.chunks    SET invalid_at = now() WHERE ref = par.origen;
+        ELSE
+            -- similar pero distinto → conflicto (NO fusionar; evita mezclar contradicciones)
+            UPDATE memoria.entidades SET conflicto_con = par.origen WHERE ref = par.destino;
+        END IF;
         n := n + 1;
     END LOOP;
     RETURN n;

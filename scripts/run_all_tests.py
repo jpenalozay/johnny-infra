@@ -31,6 +31,7 @@ SUITES = [
     ("test_endurecimiento_ext.py", True),
     ("test_regresiones_fix.py", True),
     ("test_memoria_sota.py", True),
+    ("test_integracion_cross_capa_cierre.py", True),
     ("test_integracion.py", True),
 ]
 

@@ -89,6 +89,23 @@ class TestTemporalidad(unittest.TestCase):
         with self.assertRaises(psycopg.errors.RaiseException):
             memoria.invalidar("emp-irene", "REQ-SEC-01")
 
+    def test_invalidar_retracta_aristas(self):
+        a = f"hecho-ar1-{uuid.uuid4().hex[:6]}"
+        b = f"hecho-ar2-{uuid.uuid4().hex[:6]}"
+        memoria.extraer_hecho("yony", a, "hecho", "general", "johnny-engineering", "nodo A grafo")
+        memoria.extraer_hecho("yony", b, "hecho", "general", "johnny-engineering", "nodo B grafo")
+        with _admin() as c:
+            ida = c.execute("SELECT id FROM memoria.entidades WHERE ref=%s", (a,)).fetchone()[0]
+            idb = c.execute("SELECT id FROM memoria.entidades WHERE ref=%s", (b,)).fetchone()[0]
+            c.execute("INSERT INTO memoria.aristas (origen_id, destino_id, tipo_rel, metadata) "
+                      "VALUES (%s,%s,'relaciona','{\"tag\":\"test\"}')", (ida, idb))
+        memoria.invalidar("yony", a)
+        with _admin() as c:
+            vig = c.execute(
+                "SELECT COUNT(*) FROM memoria.aristas WHERE invalid_at IS NULL "
+                "AND (origen_id=%s OR destino_id=%s)", (ida, idb)).fetchone()[0]
+        self.assertEqual(vig, 0, "al invalidar un nodo, sus aristas deben retractarse")
+
 
 class TestConsolidacion(unittest.TestCase):
     def test_consolidar_resume_y_marca(self):
@@ -203,6 +220,44 @@ class TestMergeYConsolidacion(unittest.TestCase):
                 "SELECT COUNT(*) FROM memoria.entidades WHERE estado='hecho' AND invalid_at IS NULL "
                 "AND ref IN (%s,%s)", (a, b)).fetchone()[0]
         self.assertEqual(vigentes, 1, "de los dos hechos redundantes solo debe quedar uno vigente")
+
+    def test_consolidar_umbral_invalido_rechazado(self):
+        with self.assertRaises(psycopg.errors.RaiseException):
+            memoria.consolidar("yony", umbral=-1.0)
+        with self.assertRaises(psycopg.errors.RaiseException):
+            memoria.consolidar("yony", umbral=2.0)
+
+    def test_consolidar_no_fusiona_contradiccion(self):
+        # similar pero distinto (contradicción) → NO debe fusionar, sino marcar conflicto
+        a = f"hecho-x1-{uuid.uuid4().hex[:6]}"
+        b = f"hecho-x2-{uuid.uuid4().hex[:6]}"
+        memoria.extraer_hecho("yony", a, "hecho", "general", "johnny-engineering",
+                              "el operador prefiere respuestas largas")
+        memoria.extraer_hecho("yony", b, "hecho", "general", "johnny-engineering",
+                              "el operador no prefiere respuestas largas")
+        memoria.consolidar("yony", umbral=0.90)
+        with _admin() as c:
+            vigentes = c.execute(
+                "SELECT COUNT(*) FROM memoria.entidades WHERE estado='hecho' AND invalid_at IS NULL "
+                "AND ref IN (%s,%s)", (a, b)).fetchone()[0]
+        self.assertEqual(vigentes, 2, "los hechos contradictorios NO deben fusionarse")
+
+
+class TestFusionScopeDestino(unittest.TestCase):
+    def setUp(self):
+        with _admin() as c:
+            c.execute("DELETE FROM memoria.entidades WHERE estado='hecho' AND ref LIKE 'hecho-%'")
+
+    def test_fusionar_destino_fuera_scope_rechazado(self):
+        # emp-irene no puede fusionar un origen propio dentro de un destino ajeno (johnny-engineering)
+        origen = f"hecho-irene-{uuid.uuid4().hex[:6]}"
+        destino = f"hecho-pub-{uuid.uuid4().hex[:6]}"
+        memoria.extraer_hecho("yony", destino, "hecho", "general", "johnny-engineering",
+                              "destino publico general")
+        memoria.extraer_hecho("yony", origen, "hecho", "requisitos", "irene",
+                              "dato secreto irene")
+        with self.assertRaises(psycopg.errors.RaiseException):
+            memoria.fusionar("emp-irene", origen, destino)
 
 
 class TestCoreMemory(unittest.TestCase):
