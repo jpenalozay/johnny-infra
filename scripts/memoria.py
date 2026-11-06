@@ -127,6 +127,10 @@ def init() -> None:
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.buscar(vector, int) TO " + role)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.cache_lookup(vector, float8) TO " + role)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.cache_guardar(text, text, text, text, text, vector) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.invalidar(text) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.core_append(text, text) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.core_replace(text, text) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.agregar_hecho(text, text, text, text, text, vector) TO " + role)
     if changed:
         ROLE_PW_FILE.write_text(json.dumps(new_pw, indent=2))
     print(f"[ok] schema + {len(personas)} roles con contraseña ÚNICA + función SECURITY DEFINER (session_user)")
@@ -239,6 +243,47 @@ def cache_store(sub: str, texto: str, respuesta: str, area_id: str, project_id: 
     print(f"[ok] respuesta cacheada para {area_id}")
 
 
+def invalidar(sub: str, ref: str) -> None:
+    """Retracta un hecho (temporalidad, REQ-MEM-02). Solo el dueño del scope puede."""
+    if sub not in _load_control().get("personas", {}):
+        print("ERROR: identidad desconocida (fail-closed)", file=sys.stderr)
+        sys.exit(2)
+    with _conn(admin=False, sub=sub) as conn:
+        conn.execute("SELECT memoria.invalidar(%s)", (ref,))
+    print(f"[ok] {ref} invalidado (invalid_at = now())")
+
+
+def core_replace(sub: str, bloque: str, contenido: str) -> None:
+    """Working memory in-context (SOTA Letta 'memory blocks'): reemplaza un bloque editable."""
+    with _conn(admin=False, sub=sub) as conn:
+        conn.execute("SELECT memoria.core_replace(%s, %s)", (bloque, contenido))
+
+
+def core_append(sub: str, bloque: str, contenido: str) -> None:
+    """Working memory in-context: anexa a un bloque editable (core memory)."""
+    with _conn(admin=False, sub=sub) as conn:
+        conn.execute("SELECT memoria.core_append(%s, %s)", (bloque, contenido))
+
+
+def extraer_hecho(sub: str, ref: str, tipo: str, area_id: str, project_id: str,
+                  contenido: str, conflicto_umbral: float = 0.95) -> str | None:
+    """Extrae un hecho a memoria + detecta conflicto (SOTA MOSAIC: cross-check en save).
+
+    Devuelve el ref del vecino semánticamente similar (>= umbral) si existe, o None.
+    """
+    emb = _embed([contenido])[0]
+    with _conn(admin=False, sub=sub) as conn:
+        row = conn.execute(
+            "SELECT ref, score FROM memoria.buscar(%s::vector, 1)", (emb,)
+        ).fetchone()
+        conflicto = row[0] if row and row[1] >= conflicto_umbral else None
+        conn.execute(
+            "SELECT memoria.agregar_hecho(%s, %s, %s, %s, %s, %s::vector)",
+            (ref, tipo, project_id, area_id, contenido, emb),
+        )
+    return conflicto
+
+
 def stats() -> None:
     with _conn(admin=True) as conn:
         n_ent = conn.execute("SELECT COUNT(*) FROM memoria.entidades").fetchone()[0]
@@ -250,7 +295,7 @@ def stats() -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["init", "ingest", "search", "stats"])
+    ap.add_argument("cmd", choices=["init", "ingest", "search", "stats", "invalidar"])
     ap.add_argument("query", nargs="?", default="")
     ap.add_argument("--sub", default="yony", help="identidad (se mapea a rol de BD, no se pasa a SQL)")
     ap.add_argument("--admin", action="store_true")
@@ -264,6 +309,8 @@ def main() -> int:
         search(args.query, args.sub)
     elif args.cmd == "stats":
         stats()
+    elif args.cmd == "invalidar":
+        invalidar(args.sub, args.query)
     return 0
 
 

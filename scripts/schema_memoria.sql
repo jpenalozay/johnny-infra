@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS memoria.identidades (
     es_root    BOOLEAN NOT NULL DEFAULT false
 );
 
--- 3. Entidades (nodos del grafo) con embedding en la MISMA fila
+-- 3. Entidades (nodos del grafo) con embedding en la MISMA fila + temporalidad (REQ-MEM-02)
 CREATE TABLE IF NOT EXISTS memoria.entidades (
     id          BIGSERIAL PRIMARY KEY,
     ref         TEXT NOT NULL UNIQUE,
@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS memoria.entidades (
     estado      TEXT,
     contenido   TEXT,
     embedding   vector(384),
+    valid_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    invalid_at  TIMESTAMPTZ,           -- NULL = vigente; fijado = expirado/retractado
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -49,6 +51,8 @@ CREATE TABLE IF NOT EXISTS memoria.chunks (
     area_ids    TEXT[] NOT NULL DEFAULT '{}',
     texto       TEXT NOT NULL,
     embedding   vector(384),
+    valid_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    invalid_at  TIMESTAMPTZ,
     score_meta  JSONB NOT NULL DEFAULT '{}'
 );
 
@@ -78,6 +82,7 @@ BEGIN
             SELECT e.ref, e.project_id, e.area_ids, e.tipo, e.estado,
                    1 - (e.embedding <=> p_emb) AS score
             FROM memoria.entidades e
+            WHERE (e.invalid_at IS NULL OR e.invalid_at > now())
             ORDER BY e.embedding <=> p_emb
             LIMIT p_limit;
     ELSE
@@ -87,8 +92,34 @@ BEGIN
             FROM memoria.entidades e
             WHERE e.project_id = r.project_id
               AND e.area_ids && r.area_ids
+              AND (e.invalid_at IS NULL OR e.invalid_at > now())
             ORDER BY e.embedding <=> p_emb
             LIMIT p_limit;
+    END IF;
+END;
+$$;
+
+-- 7b. Retractar/invalidar un hecho (temporalidad, REQ-MEM-02). SECURITY DEFINER:
+--     solo el dueño del scope puede invalidar (root = cualquier ref; no-root = su project+área).
+CREATE OR REPLACE FUNCTION memoria.invalidar(p_ref TEXT)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+    r memoria.identidades%ROWTYPE;
+    n INT;
+BEGIN
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'identidad no mapeada (fail-closed)';
+    END IF;
+    IF r.es_root THEN
+        UPDATE memoria.entidades SET invalid_at = now() WHERE ref = p_ref;
+    ELSE
+        UPDATE memoria.entidades SET invalid_at = now()
+        WHERE ref = p_ref AND project_id = r.project_id AND area_ids && r.area_ids;
+    END IF;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    IF n = 0 THEN
+        RAISE EXCEPTION 'ref % fuera del scope de esta identidad', p_ref;
     END IF;
 END;
 $$;
@@ -112,3 +143,65 @@ ALTER TABLE memoria.entidades  FORCE ROW LEVEL SECURITY;
 ALTER TABLE memoria.aristas    FORCE ROW LEVEL SECURITY;
 ALTER TABLE memoria.chunks     FORCE ROW LEVEL SECURITY;
 ALTER TABLE memoria.identidades FORCE ROW LEVEL SECURITY;
+
+-- 10. Core memory (working memory in-context, SOTA Letta/MemGPT "memory blocks"):
+--     bloques etiquetados editables por el agente, persistidos por identidad (sub desde session_user).
+CREATE TABLE IF NOT EXISTS memoria.core_memory (
+    id         BIGSERIAL PRIMARY KEY,
+    sub        TEXT NOT NULL REFERENCES memoria.identidades(sub) ON DELETE CASCADE,
+    bloque     TEXT NOT NULL,           -- ej: 'persona', 'hechos_activos', 'preferencias'
+    contenido  TEXT NOT NULL,
+    ts         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (sub, bloque)
+);
+ALTER TABLE memoria.core_memory ENABLE ROW LEVEL SECURITY;
+CREATE POLICY solo_dueño_core ON memoria.core_memory USING (current_user = 'postgres');
+ALTER TABLE memoria.core_memory FORCE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE FUNCTION memoria.core_append(p_bloque TEXT, p_contenido TEXT)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+    r memoria.identidades%ROWTYPE;
+BEGIN
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
+    IF NOT FOUND THEN RAISE EXCEPTION 'identidad no mapeada (fail-closed)'; END IF;
+    INSERT INTO memoria.core_memory (sub, bloque, contenido) VALUES (r.sub, p_bloque, p_contenido)
+    ON CONFLICT (sub, bloque) DO UPDATE
+        SET contenido = memoria.core_memory.contenido || E'\n' || EXCLUDED.contenido, ts = now();
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION memoria.core_replace(p_bloque TEXT, p_contenido TEXT)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+    r memoria.identidades%ROWTYPE;
+BEGIN
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
+    IF NOT FOUND THEN RAISE EXCEPTION 'identidad no mapeada (fail-closed)'; END IF;
+    INSERT INTO memoria.core_memory (sub, bloque, contenido) VALUES (r.sub, p_bloque, p_contenido)
+    ON CONFLICT (sub, bloque) DO UPDATE SET contenido = EXCLUDED.contenido, ts = now();
+END;
+$$;
+
+-- Extracción automática sesión→hecho (SOTA Redis Agent Memory "asynchronous extraction"):
+-- inserta/actualiza un hecho extraído de la conversación como entidad vigente.
+CREATE OR REPLACE FUNCTION memoria.agregar_hecho(
+    p_ref TEXT, p_tipo TEXT, p_project_id TEXT, p_area_id TEXT, p_contenido TEXT, p_emb vector
+)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+    r memoria.identidades%ROWTYPE;
+BEGIN
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
+    IF NOT FOUND THEN RAISE EXCEPTION 'identidad no mapeada (fail-closed)'; END IF;
+    IF NOT r.es_root THEN
+        IF p_area_id <> ANY(r.area_ids) OR p_project_id <> r.project_id THEN
+            RAISE EXCEPTION 'área/proyecto no autorizado para esta identidad';
+        END IF;
+    END IF;
+    INSERT INTO memoria.entidades (ref, tipo, project_id, area_ids, estado, contenido, embedding, valid_at)
+    VALUES (p_ref, p_tipo, p_project_id, ARRAY[p_area_id], 'hecho', p_contenido, p_emb, now())
+    ON CONFLICT (ref) DO UPDATE
+        SET contenido = EXCLUDED.contenido, valid_at = now(), invalid_at = NULL;
+END;
+$$;

@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS memoria.conversaciones (
     project_id  TEXT NOT NULL,
     canal       TEXT NOT NULL DEFAULT 'telegram',   -- telegram | whatsapp | app | cli
     thread_id   TEXT NOT NULL,          -- continuidad multi-turno
+    resumen     TEXT,                   -- consolidación (summarización) de mensajes viejos
+    resumen_at  TIMESTAMPTZ,            -- cuándo se consolidó por última vez
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_conv_area_thread ON memoria.conversaciones (area_id, thread_id, created_at);
@@ -18,6 +20,7 @@ CREATE TABLE IF NOT EXISTS memoria.mensajes (
     rol              TEXT NOT NULL,      -- user | assistant | system | tool
     contenido        TEXT NOT NULL,
     embedding        vector(384),        -- para RAG-memoria semántica sobre conversaciones
+    consolidado      BOOLEAN NOT NULL DEFAULT false,  -- true = ya resumido en conversaciones.resumen
     ts               TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_msgs_conv_ts ON memoria.mensajes (conversacion_id, ts);
@@ -102,5 +105,38 @@ BEGIN
     WHERE project_id = p_project_id AND area_id = p_area_id AND thread_id = p_thread_id;
     INSERT INTO memoria.mensajes (conversacion_id, rol, contenido, embedding)
     VALUES (cid, p_rol, p_contenido, p_emb);
+END;
+$$;
+
+-- Consolidación (summarización, SOTA Letta/Redis "FIFO + recursive summary"): guarda el
+-- resumen de la conversación y marca como consolidados los mensajes anteriores a los últimos N.
+CREATE OR REPLACE FUNCTION memoria.set_resumen(
+    p_thread_id TEXT,
+    p_resumen   TEXT,
+    p_recientes INT DEFAULT 20
+)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+    r memoria.identidades%ROWTYPE;
+    cid BIGINT;
+BEGIN
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'identidad no mapeada (fail-closed)';
+    END IF;
+    IF r.es_root THEN
+        SELECT id INTO cid FROM memoria.conversaciones WHERE thread_id = p_thread_id;
+    ELSE
+        SELECT id INTO cid FROM memoria.conversaciones
+        WHERE thread_id = p_thread_id AND project_id = r.project_id AND area_id = ANY(r.area_ids);
+    END IF;
+    IF cid IS NULL THEN
+        RAISE EXCEPTION 'conversación fuera del scope de esta identidad';
+    END IF;
+    UPDATE memoria.conversaciones SET resumen = p_resumen, resumen_at = now() WHERE id = cid;
+    UPDATE memoria.mensajes SET consolidado = true
+    WHERE conversacion_id = cid AND id NOT IN (
+        SELECT id FROM memoria.mensajes WHERE conversacion_id = cid ORDER BY ts DESC LIMIT p_recientes
+    );
 END;
 $$;

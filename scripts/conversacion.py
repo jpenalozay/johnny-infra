@@ -14,6 +14,8 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 import os
 import sys
@@ -93,6 +95,34 @@ def _vkey(project_id: str, area_id: str, thread_id: str) -> str:
     return f"conv:{project_id}:{area_id}:{thread_id}"
 
 
+def _mac_secret() -> bytes:
+    """Secreto HMAC para firmar entradas de Valkey. Reusa VALKEY_PASSWORD (ya secreto)."""
+    pw = VALKEY_PASSWORD
+    if not pw:
+        f = ROOT / "valkey" / ".env"
+        if f.exists():
+            for line in f.read_text().splitlines():
+                if line.startswith("VALKEY_PASSWORD="):
+                    pw = line.split("=", 1)[1]
+                    break
+    if not pw:
+        pw = "dev-mac-insecure"  # Valkey sin requirepass no debería ocurrir; el test lo cubre
+    return pw.encode()
+
+
+def _signar(rol: str, contenido: str, ts: str) -> str:
+    """HMAC-SHA256 de una entrada. Detecta cualquier mensaje forjado en Valkey (poisoning)."""
+    return hmac.new(_mac_secret(), f"{rol}|{contenido}|{ts}".encode(), hashlib.sha256).hexdigest()
+
+
+def _validar_entrada(d: dict) -> bool:
+    """True si la entrada tiene MAC válido (compare_digest, timing-safe)."""
+    mac = d.get("mac", "")
+    if not mac:
+        return False
+    return hmac.compare_digest(mac, _signar(d.get("rol", ""), d.get("contenido", ""), d.get("ts", "")))
+
+
 def init() -> None:
     with psycopg.connect(ADMIN_CONN, autocommit=True) as conn:
         conn.execute(SCHEMA_SQL.read_text())
@@ -100,6 +130,7 @@ def init() -> None:
             role = _db_role(sub)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.leer_conversacion(text, int) TO " + role)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.add_mensaje(text, text, text, text, text, text, vector) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.set_resumen(text, text, int) TO " + role)
         print("[ok] schema conversación + leer_conversacion/add_mensaje (session_user) aplicados")
 
 
@@ -135,7 +166,9 @@ def add(contenido: str, sub: str, thread_id: str, area: str | None, canal: str, 
     try:
         v = _valkey()
         key = _vkey(proj, area_id, thread_id)
-        v.rpush(key, json.dumps({"rol": rol, "contenido": contenido, "ts": time.time()}))
+        ts = str(time.time())
+        v.rpush(key, json.dumps({"rol": rol, "contenido": contenido, "ts": ts,
+                                 "mac": _signar(rol, contenido, ts)}))
         v.ltrim(key, -50, -1)
         v.expire(key, 86400)
     except Exception as e:
@@ -152,8 +185,16 @@ def read(sub: str, thread_id: str, area: str | None) -> None:
     msgs = []
     try:
         v = _valkey()
-        msgs = v.lrange(_vkey(proj, area_id, thread_id), 0, -1)
-        msgs = [json.loads(m) for m in msgs]
+        raw = v.lrange(_vkey(proj, area_id, thread_id), 0, -1)
+        for m in raw:
+            d = json.loads(m)
+            if not _validar_entrada(d):
+                # entrada forjada/alterada en Valkey (poisoning): descartar TODO el hot cache
+                # y caer a Postgres (única verdad), como dicta ADR-0014.
+                msgs = []
+                break
+            d.pop("mac", None)
+            msgs.append(d)
     except Exception:
         msgs = []
 
@@ -170,6 +211,65 @@ def read(sub: str, thread_id: str, area: str | None) -> None:
 
     for m in msgs[-10:]:
         print(f"  · [{m.get('rol')}] {m.get('contenido', '')[:80]}")
+
+
+def _resumen_llm(texto: str) -> str:
+    """Resumen vía DeepSeek (resumidor por defecto; inyectable en tests)."""
+    from docs_agent import deepseek
+    return deepseek("Resume en español, conciso, los hechos y decisiones de esta conversación:\n"
+                    + texto[:4000])
+
+
+def consolidar(sub: str, thread_id: str, area: str | None, max_recientes: int = 20,
+               resumidor=None) -> str | None:
+    """Consolidación (SOTA Letta/Redis 'FIFO + recursive summary'): resume mensajes viejos.
+
+    Devuelve el resumen, o None si no hay nada que consolidar. El resumidor es inyectable
+    (por defecto usa DeepSeek; los tests pasan un lambda determinista).
+    """
+    area_id = _get_area(sub, area)
+    with _conn(sub) as conn:
+        res = conn.execute(
+            "SELECT rol, contenido FROM memoria.leer_conversacion(%s, 1000)", (thread_id,)
+        ).fetchall()
+    msgs = [{"rol": r[0], "contenido": r[1]} for r in res]
+    if len(msgs) <= max_recientes:
+        print(f"[ok] nada que consolidar ({len(msgs)} mensajes <= {max_recientes})")
+        return None
+    viejos = msgs[:-max_recientes]
+    texto = "\n".join(f"[{m['rol']}] {m['contenido']}" for m in viejos)
+    resumen = resumidor(texto) if resumidor else _resumen_llm(texto)
+    with _conn(sub) as conn:
+        conn.execute("SELECT memoria.set_resumen(%s, %s, %s)",
+                     (thread_id, resumen, max_recientes))
+    print(f"[ok] {len(viejos)} mensajes consolidados en resumen")
+    return resumen
+
+
+def extraer_hechos(sub: str, thread_id: str, area: str | None, extractor=None) -> list:
+    """Extracción automática sesión→hechos durables (SOTA Redis Agent Memory).
+
+    El extractor devuelve una lista de {ref, contenido, tipo?}; inyectable para tests.
+    """
+    import memoria as memoria_mod
+    area_id = _get_area(sub, area)
+    proj = _permitidos(sub)["projects"]
+    proj = proj[0] if proj and proj[0] != "*" else "johnny-engineering"
+    with _conn(sub) as conn:
+        res = conn.execute(
+            "SELECT rol, contenido FROM memoria.leer_conversacion(%s, 1000)", (thread_id,)
+        ).fetchall()
+    texto = "\n".join(f"[{r[0]}] {r[1]}" for r in res)
+    hechos = extractor(texto) if extractor else []
+    conflictos = []
+    for h in hechos:
+        conf = memoria_mod.extraer_hecho(
+            sub, h["ref"], h.get("tipo", "hecho"), area_id, proj, h["contenido"]
+        )
+        if conf:
+            conflictos.append((h["ref"], conf))
+    print(f"[ok] {len(hechos)} hechos extraídos a memoria (conflictos: {len(conflictos)})")
+    return hechos
 
 
 def stats() -> None:

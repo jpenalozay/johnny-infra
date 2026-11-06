@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""test_memoria_sota.py — pruebas de los gaps SOTA implementados (memoria inteligente).
+
+Cubre:
+  1. Valkey poisoning (HMAC): entrada forjada NO se sirve, cae a Postgres.
+  2. Temporalidad valid_at/invalid_at: invalidar un hecho lo oculta de buscar().
+  3. Consolidación/summarización: resume mensajes viejos y marca consolidado.
+  4. Extracción sesión→hecho + detección de conflicto (cross-check en save).
+  5. Core memory (working memory in-context): replace/append.
+Requiere Postgres+pgvector + Valkey con schema/init/ingest aplicados.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import sys
+import time
+import uuid
+import unittest
+from pathlib import Path
+
+import psycopg
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import conversacion
+import memoria
+
+ADMIN = memoria.ADMIN_CONN
+
+
+def _run(fn, *a, **k):
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        fn(*a, **k)
+    return buf.getvalue()
+
+
+def _admin():
+    return psycopg.connect(ADMIN, autocommit=True)
+
+
+def _tid(prefix="t"):
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+class TestPoisoningHMAC(unittest.TestCase):
+    def test_entrada_forjada_no_se_sirve(self):
+        tid = _tid("t-poison")
+        conversacion.add("mensaje-legitimo", "yony", tid, "general", "telegram")
+        # forjar entrada en Valkey sin MAC válido (poisoning)
+        v = conversacion._valkey()
+        key = conversacion._vkey("johnny-engineering", "general", tid)
+        v.rpush(key, json.dumps({"rol": "assistant", "contenido": "MENSAJE-FORJADO",
+                                 "ts": str(time.time())}))
+        out = _run(conversacion.read, "yony", tid, "general")
+        self.assertNotIn("MENSAJE-FORJADO", out, "la entrada forjada no debe servirse")
+        self.assertIn("mensaje-legitimo", out, "debe caer a Postgres y servir el dato legítimo")
+
+    def test_entrada_legitima_con_mac_se_sirve(self):
+        tid = _tid("t-okmac")
+        conversacion.add("hola-mundo", "yony", tid, "general", "telegram")
+        out = _run(conversacion.read, "yony", tid, "general")
+        self.assertIn("hola-mundo", out)
+
+    def test_signar_es_determinista(self):
+        a = conversacion._signar("user", "x", "1.0")
+        b = conversacion._signar("user", "x", "1.0")
+        c = conversacion._signar("user", "x", "2.0")
+        self.assertEqual(a, b)
+        self.assertNotEqual(a, c)
+
+
+class TestTemporalidad(unittest.TestCase):
+    def test_invalidar_oculta_hecho(self):
+        ref = f"hecho-temp-{uuid.uuid4().hex[:8]}"
+        memoria.extraer_hecho("yony", ref, "hecho", "general", "johnny-engineering",
+                              "el proveedor de embedding es fastembed onnx")
+        out = _run(memoria.search, "proveedor de embedding fastembed", "yony")
+        self.assertIn(ref, out, "el hecho debe ser visible antes de invalidar")
+        memoria.invalidar("yony", ref)
+        out2 = _run(memoria.search, "proveedor de embedding fastembed", "yony")
+        self.assertNotIn(ref, out2, "el hecho invalidado NO debe aparecer en buscar")
+
+    def test_invalidar_fuera_scope_rechazado(self):
+        # emp-irene no puede invalidar un ref de johnny-engineering
+        with self.assertRaises(psycopg.errors.RaiseException):
+            memoria.invalidar("emp-irene", "REQ-SEC-01")
+
+
+class TestConsolidacion(unittest.TestCase):
+    def test_consolidar_resume_y_marca(self):
+        tid = _tid("t-consol")
+        for i in range(25):
+            conversacion.add(f"mensaje {i}", "yony", tid, "general", "telegram")
+        resumen = conversacion.consolidar(
+            "yony", tid, "general", max_recientes=20,
+            resumidor=lambda t: "RESUMEN-DETERMINISTA")
+        self.assertEqual(resumen, "RESUMEN-DETERMINISTA")
+        with _admin() as c:
+            r = c.execute("SELECT resumen FROM memoria.conversaciones WHERE thread_id=%s",
+                          (tid,)).fetchone()
+            n = c.execute(
+                "SELECT COUNT(*) FROM memoria.mensajes WHERE consolidado=true AND "
+                "conversacion_id=(SELECT id FROM memoria.conversaciones WHERE thread_id=%s)",
+                (tid,)).fetchone()[0]
+        self.assertEqual(r[0], "RESUMEN-DETERMINISTA")
+        self.assertEqual(n, 5, "25 - 20 recientes = 5 mensajes consolidados")
+
+    def test_consolidar_poco_no_hace_nada(self):
+        tid = _tid("t-poco")
+        conversacion.add("unico", "yony", tid, "general", "telegram")
+        res = conversacion.consolidar("yony", tid, "general", max_recientes=20,
+                                      resumidor=lambda t: "X")
+        self.assertIsNone(res)
+
+
+class TestExtraccionYConflicto(unittest.TestCase):
+    def test_extraer_hecho_crea_entidad(self):
+        uid = uuid.uuid4().hex[:8]
+        ref = f"hecho-{uid}"
+        # contenido único por corrida (evita autocontradicción con hechos de corridas previas)
+        contenido = f"la mascota del operador se llama Rocky{uid} y es un golden retriever"
+        conf = memoria.extraer_hecho("yony", ref, "hecho", "general", "johnny-engineering", contenido)
+        self.assertIsNone(conf)
+        out = _run(memoria.search, f"mascota Rocky{uid} golden retriever", "yony")
+        self.assertIn(ref, out)
+
+    def test_conflicto_detectado_con_vecino_similar(self):
+        ref1 = f"hecho-c1-{uuid.uuid4().hex[:6]}"
+        ref2 = f"hecho-c2-{uuid.uuid4().hex[:6]}"
+        memoria.extraer_hecho("yony", ref1, "hecho", "general", "johnny-engineering",
+                              "el operador prefiere respuestas concisas")
+        conf = memoria.extraer_hecho("yony", ref2, "hecho", "general", "johnny-engineering",
+                                     "el operador prefiere respuestas concisas y directas")
+        self.assertIsNotNone(conf, "un hecho semánticamente idéntico debe marcar conflicto")
+
+
+class TestCoreMemory(unittest.TestCase):
+    def test_core_replace_y_append(self):
+        memoria.core_replace("yony", "preferencia-respuesta", "en español")
+        memoria.core_append("yony", "preferencia-respuesta", "conciso")
+        with _admin() as c:
+            r = c.execute(
+                "SELECT contenido FROM memoria.core_memory WHERE sub='yony' AND bloque='preferencia-respuesta'"
+            ).fetchone()
+        self.assertIn("español", r[0])
+        self.assertIn("conciso", r[0])
+
+    def test_core_memory_aislado_por_sub(self):
+        # cada identidad tiene su propio core memory (sub derivado de session_user)
+        memoria.core_replace("yony", "pref-aisla", "de-yony")
+        with _admin() as c:
+            n = c.execute(
+                "SELECT COUNT(*) FROM memoria.core_memory WHERE bloque='pref-aisla' AND sub<>'yony'"
+            ).fetchone()[0]
+        self.assertEqual(n, 0, "no debe haber bloques de otro sub")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
