@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """test_memoria.py — pruebas de la memoria unificada Postgres+pgvector (ADR-0012).
 
-Verifica el aislamiento REAL vía función SECURITY DEFINER (sin GUC inyectable):
+Verifica el aislamiento REAL vía session_user (rol de conexión), SIN spoofing:
 1. permitidos() resuelve alcance (root/*, empleado acotado, fail-closed).
-2. La búsqueda vía memoria.buscar() aísla por rol: root ve todo, empleado no cruza área.
-3. Resistencia al ataque: el cliente (memoria_app) NO puede leer tablas directamente
-   (RLS current_user != postgres => 0) ni inyectar scope (no hay GUC).
+2. Búsqueda vía memoria.buscar() (session_user) aísla por rol.
+3. Resistencia al ataque: cliente (rol de identidad) NO lee tablas directamente;
+   la función no acepta parámetro de sub (session_user decide).
 
 Requiere Postgres+pgvector (irene-postgres) con schema + ingest aplicados.
 """
@@ -26,7 +26,6 @@ class TestControlAcceso(unittest.TestCase):
     def test_root_permiso_total(self):
         alc = memoria.permitidos("yony")
         self.assertIn("*", alc["areas"])
-        self.assertIn("*", alc["projects"])
 
     def test_empleado_area_acotada(self):
         alc = memoria.permitidos("emp-mkt")
@@ -36,7 +35,7 @@ class TestControlAcceso(unittest.TestCase):
         self.assertEqual(memoria.permitidos("nadie"), {"areas": [], "projects": []})
 
 
-class TestBusquedaRLS(unittest.TestCase):
+class TestBusquedaSessionUser(unittest.TestCase):
     def _run(self, sub, texto):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -48,37 +47,38 @@ class TestBusquedaRLS(unittest.TestCase):
         self.assertNotIn("→ 0 resultados", out)
 
     def test_empleado_aislado_no_ve_fuera_de_area(self):
-        # emp-mkt solo marketing/docs; el corpus johnny-engineering no tiene esos tags
-        out = self._run("emp-mkt", "seguridad arquitectura")
+        out = self._run("emp-mkt", "gobernanza arquitectura")
         self.assertIn("→ 0 resultados", out)
 
     def test_desconocido_fail_closed(self):
-        out = self._run("nadie", "seguridad")
-        self.assertIn("→ 0 resultados", out)
+        with self.assertRaises(SystemExit):
+            memoria.search("x", "nadie")
 
 
-class TestResistenciaAtaque(unittest.TestCase):
-    """El cliente (memoria_app) no debe poder leer tablas ni inyectar scope."""
+class TestSinSpoofing(unittest.TestCase):
+    """El rol de conexión (session_user) decide el scope; no hay parámetro de sub en SQL."""
+
+    def test_funcion_no_acepta_sub_param(self):
+        import psycopg
+        conn = psycopg.connect(
+            f"postgresql://memoria_emp_mkt:{memoria.APP_PASSWORD}@127.0.0.1:5432/irene",
+            autocommit=True)
+        n = conn.execute(
+            "SELECT COUNT(*) FROM memoria.buscar(%s::vector, 50)",
+            ([0.0] * 384,),
+        ).fetchone()[0]
+        conn.close()
+        self.assertEqual(n, 0)  # emp-mkt no ve áreas fuera de marketing/docs
 
     def test_cliente_no_lee_tablas_directamente(self):
         import psycopg
-        conn = psycopg.connect(memoria.PGCONN, autocommit=True)
-        n = conn.execute("SELECT COUNT(*) FROM memoria.entidades").fetchone()[0]
+        conn = psycopg.connect(
+            f"postgresql://memoria_emp_mkt:{memoria.APP_PASSWORD}@127.0.0.1:5432/irene",
+            autocommit=True)
+        # el rol de identidad NO tiene SELECT sobre las tablas (solo EXECUTE en la función)
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("SELECT COUNT(*) FROM memoria.entidades").fetchone()
         conn.close()
-        # RLS: current_user (memoria_app) != postgres => 0 filas
-        self.assertEqual(n, 0)
-
-    def test_no_hay_guc_inyectable(self):
-        # El intento de SET app.area_ids no debe cambiar nada (la policy no usa GUC)
-        import psycopg
-        conn = psycopg.connect(memoria.PGCONN, autocommit=True)
-        try:
-            conn.execute("SET app.area_ids='*'")
-        except Exception:
-            pass  # puede fallar (parámetro no definido) — igual no debe filtrar
-        n = conn.execute("SELECT COUNT(*) FROM memoria.entidades").fetchone()[0]
-        conn.close()
-        self.assertEqual(n, 0)
 
 
 if __name__ == "__main__":

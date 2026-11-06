@@ -21,9 +21,11 @@ con décimo hombre premium y estado del arte 2026.
    - los **embeddings de entidades** en la MISMA fila/tabla que sus nodos (consistencia ACID);
    - la **memoria semántica transversal** como tabla de chunks con columna `vector` + HNSW.
 2. **Eliminar Qdrant** y **eliminar el `memoria-gateway`** (FastAPI+JWT) como servicio separado.
-3. **Autorización = RLS nativo + PDP como fuente de política**: el PDP (ReBAC/KBAC) escribe las
-   políticas; el enforcement lo hace el RLS de Postgres (`FORCE ROW LEVEL SECURITY`), que cubre
-   nodos + aristas + embeddings + chunks **en una sola transacción**. Fail-closed por defecto.
+3. **Autorización = identidad ligada al rol de conexión** (`session_user`), NO a un parámetro
+   del cliente. Cada sub de `control_access.json` mapea a un rol Postgres (`memoria_<sub>`) vía
+   `memoria.identidades.db_role`; las funciones SECURITY DEFINER resuelven el scope desde
+   `session_user` y aplican fail-closed. Un cliente no puede declarar otra identidad (spoofing
+   cerrado): su identidad es el rol con el que autenticó.
 4. **SQLite `state.db`/`trace.db`** queda solo para gobernanza auditada (append-only), intacto.
 
 ## Justificación (por qué no Qdrant, por qué no híbrido)

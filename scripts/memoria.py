@@ -1,25 +1,17 @@
 #!/usr/bin/env python3
 """memoria.py — memoria unificada en Postgres + pgvector (ADR-0012).
 
-Reemplaza a qdrant_init.py + gateway.py + pdp.py. Un solo motor para:
-  - grafo (entidades + aristas),
-  - embeddings de entidades (columna en la misma fila),
-  - memoria semántica transversal (chunks),
-  - acceso por rol via función SECURITY DEFINER memoria.buscar() (enforcement real,
-    sin GUC inyectable por el cliente).
+AUTORIZACIÓN: la identidad se resuelve desde session_user (el rol Postgres que autenticó
+la conexión), NO desde un parámetro del cliente. Cada sub de control_access.json mapea a un
+rol de BD (memoria_<sub>) vía memoria.identidades.db_role. Las funciones SECURITY DEFINER
+(memoria.buscar/cache_lookup) leen session_user y aplican el scope fail-closed.
 
-Identidad (Fase 1, sin Authentik): control_access.json -> memoria.identidades (materializada
-por ingest). El scope se aplica DENTRO de la función SECURITY DEFINER, no en una variable
-de sesión que el cliente pueda escribir.
-
-Conexión:
-  · búsquedas → rol memoria_app (NO superuser; no puede leer tablas directamente, solo llamar
-    a memoria.buscar()).
-  · init/ingest (DDL/escritura) → rol postgres (admin), solo con --admin.
+Fase 1 (sin Authentik): el mapeo sub->rol es la frontera de identidad. El límite honesto
+es que los roles comparten una contraseña de app; Fase 2 (Authentik/OIDC) reemplaza esto.
 
 Uso:
-  python3 scripts/memoria.py init --admin          # crea schema + rol + grants
-  python3 scripts/memoria.py ingest --admin        # carga state.db + materializa identidades
+  python3 scripts/memoria.py init --admin
+  python3 scripts/memoria.py ingest --admin
   python3 scripts/memoria.py search "texto" --sub emp-mkt
   python3 scripts/memoria.py stats --admin
 """
@@ -38,15 +30,14 @@ STATE_DB = ROOT / "state.db"
 SCHEMA_SQL = Path(__file__).resolve().parent / "schema_memoria.sql"
 CONTROL_FILE = Path(__file__).resolve().parent / "control_access.json"
 
-# Por defecto: rol memoria_app (RLS/función activos). El superuser solo con --admin.
-PGCONN = os.environ.get("MEMORIA_DATABASE_URL",
-                        "postgresql://memoria_app:memoria_app@127.0.0.1:5432/irene")
 ADMIN_CONN = os.environ.get("MEMORIA_ADMIN_DATABASE_URL",
                             "postgresql://postgres:postgres@127.0.0.1:5432/irene")
 APP_PASSWORD = os.environ.get("MEMORIA_APP_PASSWORD", "memoria_app")
+HOST = "127.0.0.1"
+PORT = "5432"
+DBNAME = "irene"
 
 MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
-DIM = 384
 
 _model = None
 
@@ -63,15 +54,6 @@ def _embed(texts: list[str]):
     return [v.tolist() for v in _get_model().embed(texts)]
 
 
-# ---------- control de acceso (PDP local) ----------
-def permitidos(sub: str) -> dict:
-    data = _load_control()
-    p = data.get("personas", {}).get(sub)
-    if p is None:
-        return {"areas": [], "projects": []}
-    return {"areas": p.get("areas", []), "projects": p.get("projects", [])}
-
-
 def _load_control() -> dict:
     if not CONTROL_FILE.exists():
         CONTROL_FILE.write_text(json.dumps({
@@ -84,23 +66,39 @@ def _load_control() -> dict:
     return json.loads(CONTROL_FILE.read_text())
 
 
-# ---------- conexión ----------
-def _conn(admin: bool = False):
-    url = ADMIN_CONN if admin else PGCONN
-    return psycopg.connect(url, autocommit=True)
+def permitidos(sub: str) -> dict:
+    p = _load_control().get("personas", {}).get(sub)
+    if p is None:
+        return {"areas": [], "projects": []}
+    return {"areas": p.get("areas", []), "projects": p.get("projects", [])}
 
 
-# ---------- comandos ----------
+def _db_role(sub: str) -> str:
+    return "memoria_" + sub.replace("-", "_")
+
+
+def _conn(admin: bool = False, sub: str | None = None):
+    if admin:
+        return psycopg.connect(ADMIN_CONN, autocommit=True)
+    role = _db_role(sub)
+    return psycopg.connect(
+        f"postgresql://{role}:{APP_PASSWORD}@{HOST}:{PORT}/{DBNAME}", autocommit=True)
+
+
 def init() -> None:
+    personas = _load_control()["personas"]
     with _conn(admin=True) as conn:
         conn.execute("CREATE SCHEMA IF NOT EXISTS memoria")
-        # rol de aplicación (NO superuser, sin BYPASSRLS) — reproducible
-        if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname='memoria_app'").fetchone():
-            conn.execute("CREATE ROLE memoria_app LOGIN PASSWORD %s NOBYPASSRLS", (APP_PASSWORD,))
-        conn.execute("GRANT USAGE ON SCHEMA memoria TO memoria_app")
+        for sub in personas:
+            role = _db_role(sub)
+            if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,)).fetchone():
+                # CREATE ROLE no admite parámetro en PASSWORD; APP_PASSWORD es config controlada
+                conn.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{APP_PASSWORD}' NOBYPASSRLS")
+            conn.execute("GRANT USAGE ON SCHEMA memoria TO " + role)
         conn.execute(SCHEMA_SQL.read_text())
-        conn.execute("GRANT EXECUTE ON FUNCTION memoria.buscar(text, vector, int) TO memoria_app")
-        print("[ok] schema + rol memoria_app + función SECURITY DEFINER aplicados")
+        for role in [_db_role(s) for s in personas]:
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.buscar(vector, int) TO " + role)
+        print(f"[ok] schema + {len(personas)} roles de identidad + función SECURITY DEFINER (session_user)")
 
 
 def _rows_state_db() -> list[dict]:
@@ -132,13 +130,12 @@ def ingest() -> None:
     rows = _rows_state_db()
     embeds = _embed([r["texto"] for r in rows])
 
-    # materializar identidades desde control_access.json
     ids = []
     for sub, p in _load_control()["personas"].items():
         areas = p.get("areas", [])
         projects = p.get("projects", [])
         es_root = "*" in areas or "*" in projects
-        ids.append((sub, projects[0] if projects and not es_root else "*",
+        ids.append((sub, _db_role(sub), projects[0] if projects and not es_root else "*",
                     areas if not es_root else [], es_root))
 
     with _conn(admin=True) as conn:
@@ -147,11 +144,11 @@ def ingest() -> None:
         conn.execute("TRUNCATE memoria.aristas CASCADE")
         conn.execute("TRUNCATE memoria.identidades CASCADE")
 
-        for sub, proj, areas, es_root in ids:
+        for sub, role, proj, areas, es_root in ids:
             conn.execute(
-                "INSERT INTO memoria.identidades (sub, project_id, area_ids, es_root) "
-                "VALUES (%s, %s, %s, %s)",
-                (sub, proj, areas, es_root),
+                "INSERT INTO memoria.identidades (sub, db_role, project_id, area_ids, es_root) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (sub, role, proj, areas, es_root),
             )
         for r, emb in zip(rows, embeds):
             conn.execute(
@@ -164,23 +161,38 @@ def ingest() -> None:
                    VALUES (%s, %s, %s, %s, %s)""",
                 (r["ref"], r["project_id"], r["area_ids"], r["texto"], emb),
             )
-    print(f"[ok] {len(rows)} entidades + {len(rows)} chunks + {len(ids)} identidades indexados")
+    print(f"[ok] {len(rows)} entidades + {len(rows)} chunks + {len(ids)} identidades (con db_role)")
+
+
+def search(texto: str, sub: str) -> None:
+    if sub not in _load_control().get("personas", {}):
+        print("ERROR: identidad desconocida (fail-closed)", file=sys.stderr)
+        sys.exit(2)
+    emb = _embed([texto])[0]
+    with _conn(admin=False, sub=sub) as conn:
+        res = conn.execute(
+            "SELECT ref, project_id, area_ids, tipo, estado, score "
+            "FROM memoria.buscar(%s::vector, 5)",
+            (emb,),
+        ).fetchall()
+    print(f"consulta: '{texto}'  [sub={sub}]  → {len(res)} resultados")
+    for row in res:
+        print(f"  · {row[0]} ({row[3]}/{row[4] or '-'}) areas={row[2]}  score={row[5]:.4f}")
 
 
 def cache_lookup(sub: str, texto: str, umbral: float = 0.95):
-    """Devuelve respuesta cacheada si hay un hit semántico (dentro del scope del sub), o None."""
     emb = _embed([texto])[0]
-    with _conn(admin=False) as conn:
+    with _conn(admin=False, sub=sub) as conn:
         row = conn.execute(
-            "SELECT respuesta, score FROM memoria.cache_lookup(%s, %s::vector, %s)",
-            (sub, emb, umbral),
+            "SELECT respuesta, score FROM memoria.cache_lookup(%s::vector, %s)",
+            (emb, umbral),
         ).fetchone()
     if row:
         return row[0], row[1]
     return None, None
 
 
-def cache_store(sub: str, texto: str, respuesta: str, area_id: str, project_id: str) -> None:
+def cache_store(texto: str, respuesta: str, area_id: str, project_id: str) -> None:
     import hashlib
     emb = _embed([texto])[0]
     with _conn(admin=True) as conn:
@@ -193,35 +205,21 @@ def cache_store(sub: str, texto: str, respuesta: str, area_id: str, project_id: 
     print(f"[ok] respuesta cacheada para {area_id}")
 
 
-def search(texto: str, sub: str) -> None:
-    emb = _embed([texto])[0]
-    with _conn(admin=False) as conn:
-        res = conn.execute(
-            "SELECT ref, project_id, area_ids, tipo, estado, score "
-            "FROM memoria.buscar(%s, %s::vector, 5)",
-            (sub, emb),
-        ).fetchall()
-    print(f"consulta: '{texto}'  [sub={sub}]  → {len(res)} resultados")
-    for row in res:
-        print(f"  · {row[0]} ({row[3]}/{row[4] or '-'}) areas={row[2]}  score={row[5]:.4f}")
-
-
 def stats() -> None:
     with _conn(admin=True) as conn:
         n_ent = conn.execute("SELECT COUNT(*) FROM memoria.entidades").fetchone()[0]
         n_arr = conn.execute("SELECT COUNT(*) FROM memoria.aristas").fetchone()[0]
         n_chk = conn.execute("SELECT COUNT(*) FROM memoria.chunks").fetchone()[0]
         n_ids = conn.execute("SELECT COUNT(*) FROM memoria.identidades").fetchone()[0]
-    print(f"memoria Postgres+pgvector: entidades={n_ent} aristas={n_arr} chunks={n_chk} identidades={n_ids}")
+    print(f"memoria: entidades={n_ent} aristas={n_arr} chunks={n_chk} identidades={n_ids}")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["init", "ingest", "search", "stats"])
     ap.add_argument("query", nargs="?", default="")
-    ap.add_argument("--sub", default="yony", help="identidad (validada por memoria.buscar)")
-    ap.add_argument("--admin", action="store_true",
-                    help="usar credenciales admin (DDL/escritura); por defecto rol memoria_app")
+    ap.add_argument("--sub", default="yony", help="identidad (se mapea a rol de BD, no se pasa a SQL)")
+    ap.add_argument("--admin", action="store_true")
     args = ap.parse_args()
 
     if args.cmd == "init":

@@ -26,7 +26,6 @@ CREATE INDEX IF NOT EXISTS idx_msgs_emb ON memoria.mensajes USING hnsw (embeddin
 -- Función SECURITY DEFINER: leer la conversación de una identidad con scope aplicado interno.
 -- Espeja memoria.buscar(): el scope sale de memoria.identidades, no del cliente.
 CREATE OR REPLACE FUNCTION memoria.leer_conversacion(
-    p_sub TEXT,
     p_thread_id TEXT,
     p_limit INT DEFAULT 50
 )
@@ -35,7 +34,7 @@ LANGUAGE plpgsql SECURITY DEFINER AS $$
 DECLARE
     r memoria.identidades%ROWTYPE;
 BEGIN
-    SELECT * INTO r FROM memoria.identidades WHERE sub = p_sub;
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
     IF NOT FOUND THEN
         RETURN;  -- fail-closed
     END IF;

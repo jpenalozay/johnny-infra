@@ -19,7 +19,6 @@ CREATE INDEX IF NOT EXISTS idx_cache_area ON memoria.cache_semantica (area_id, p
 -- Función SECURITY DEFINER: lookup semántico con scope aplicado internamente.
 -- Devuelve la respuesta cacheada si cosine >= p_umbral DENTRO del área permitida; si no, NULL.
 CREATE OR REPLACE FUNCTION memoria.cache_lookup(
-    p_sub TEXT,
     p_emb vector,
     p_umbral FLOAT8 DEFAULT 0.95
 )
@@ -28,7 +27,7 @@ LANGUAGE plpgsql SECURITY DEFINER AS $$
 DECLARE
     r memoria.identidades%ROWTYPE;
 BEGIN
-    SELECT * INTO r FROM memoria.identidades WHERE sub = p_sub;
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
     IF NOT FOUND THEN
         RETURN;  -- fail-closed
     END IF;

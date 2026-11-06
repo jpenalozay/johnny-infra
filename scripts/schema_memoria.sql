@@ -9,9 +9,10 @@
 -- 1. Extensión
 CREATE EXTENSION IF NOT EXISTS vector;
 
--- 2. Identidades (materializada desde control_access.json por ingest)
+-- 2. Identidades: cada sub mapea a un rol de BD (db_role). session_user => sub.
 CREATE TABLE IF NOT EXISTS memoria.identidades (
     sub        TEXT PRIMARY KEY,
+    db_role    TEXT NOT NULL UNIQUE,   -- rol Postgres que autentica a este sub
     project_id TEXT NOT NULL,
     area_ids   TEXT[] NOT NULL DEFAULT '{}',
     es_root    BOOLEAN NOT NULL DEFAULT false
@@ -61,17 +62,16 @@ CREATE INDEX IF NOT EXISTS idx_chunks_project ON memoria.chunks (project_id);
 CREATE INDEX IF NOT EXISTS idx_aristas_origen ON memoria.aristas (origen_id);
 CREATE INDEX IF NOT EXISTS idx_aristas_destino ON memoria.aristas (destino_id);
 
--- 7. Función SECURITY DEFINER: única vía de consulta con scope aplicado internamente.
---    El cliente no puede inyectar área/proyecto: la identidad se valida aquí.
-CREATE OR REPLACE FUNCTION memoria.buscar(p_sub TEXT, p_emb vector, p_limit INT DEFAULT 5)
+-- 7. Función SECURITY DEFINER: scope desde session_user (rol autenticado), NO de un parámetro.
+CREATE OR REPLACE FUNCTION memoria.buscar(p_emb vector, p_limit INT DEFAULT 5)
 RETURNS TABLE(ref TEXT, project_id TEXT, area_ids TEXT[], tipo TEXT, estado TEXT, score FLOAT8)
 LANGUAGE plpgsql SECURITY DEFINER AS $$
 DECLARE
     r memoria.identidades%ROWTYPE;
 BEGIN
-    SELECT * INTO r FROM memoria.identidades WHERE sub = p_sub;
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
     IF NOT FOUND THEN
-        RETURN;  -- fail-closed: identidad desconocida => 0 resultados
+        RETURN;  -- fail-closed: rol no mapeado => 0 resultados
     END IF;
     IF r.es_root THEN
         RETURN QUERY

@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
-"""conversacion.py — historial de conversación (ADR-0014): Postgres (verdad) + Valkey (hot-path).
+"""conversacion.py — historial de conversación (ADR-0014): Postgres (verdad) + Valkey (hot).
 
-Patrón cache-aside + write-through selectivo:
-  WRITE: mensaje → INSERT Postgres (ACID) → RPUSH Valkey (fire-and-forget) + LTRIM + EXPIRE
-  READ:  LRANGE Valkey (hit) → miss → SELECT Postgres (fallthrough) → re-calienta Valkey
-
-Aislamiento por rol: Postgres vía RLS/función SECURITY DEFINER; Valkey por namespace
-conv:{area_id}:{thread_id} (gobernado por el PDP). Valkey es DERIVADO y reconstruible.
+AUTORIZACIÓN: la identidad se resuelve desde session_user (rol de BD), NO de un parámetro.
+El patrón cache-aside + write-through se mantiene; el read-path valida el scope antes de
+tocar Valkey y el fallthrough usa la función SECURITY DEFINER leer_conversacion().
 
 Uso:
-  python3 scripts/conversacion.py init --admin            # aplica schema_conversacion.sql
+  python3 scripts/conversacion.py init --admin
   python3 scripts/conversacion.py add "msg" --sub X --thread T --area A --canal telegram
   python3 scripts/conversacion.py read --sub X --thread T
   python3 scripts/conversacion.py stats --admin
@@ -29,12 +26,12 @@ import redis
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_SQL = Path(__file__).resolve().parent / "schema_conversacion.sql"
 
-PGCONN = os.environ.get("MEMORIA_DATABASE_URL",
-                        "postgresql://memoria_app:memoria_app@127.0.0.1:5432/irene")
 ADMIN_CONN = os.environ.get("MEMORIA_ADMIN_DATABASE_URL",
                             "postgresql://postgres:postgres@127.0.0.1:5432/irene")
+APP_PASSWORD = os.environ.get("MEMORIA_APP_PASSWORD", "memoria_app")
 VALKEY_URL = os.environ.get("VALKEY_URL", "redis://127.0.0.1:6380/0")
 VALKEY_PASSWORD = os.environ.get("VALKEY_PASSWORD")
+HOST, PORT, DBNAME = "127.0.0.1", "5432", "irene"
 
 CONTROL_FILE = Path(__file__).resolve().parent / "control_access.json"
 
@@ -62,14 +59,18 @@ def _permitidos(sub: str) -> dict:
     return {"areas": p.get("areas", []), "projects": p.get("projects", [])}
 
 
-def _conn(admin: bool = False):
-    return psycopg.connect(ADMIN_CONN if admin else PGCONN, autocommit=True)
+def _db_role(sub: str) -> str:
+    return "memoria_" + sub.replace("-", "_")
+
+
+def _conn(sub: str):
+    role = _db_role(sub)
+    return psycopg.connect(f"postgresql://{role}:{APP_PASSWORD}@{HOST}:{PORT}/{DBNAME}", autocommit=True)
 
 
 def _valkey():
     pw = VALKEY_PASSWORD
     if not pw:
-        # leer de valkey/.env
         f = ROOT / "valkey" / ".env"
         if f.exists():
             for line in f.read_text().splitlines():
@@ -84,14 +85,14 @@ def _vkey(area_id: str, thread_id: str) -> str:
 
 
 def init() -> None:
-    with _conn(admin=True) as conn:
+    with psycopg.connect(ADMIN_CONN, autocommit=True) as conn:
         conn.execute(SCHEMA_SQL.read_text())
-        conn.execute("GRANT EXECUTE ON FUNCTION memoria.leer_conversacion(text, text, int) TO memoria_app")
-        print("[ok] schema conversación + función leer_conversacion aplicados")
+        for sub in _load_control()["personas"]:
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.leer_conversacion(text, int) TO " + _db_role(sub))
+        print("[ok] schema conversación + leer_conversacion (session_user) aplicados")
 
 
 def _get_area(sub: str, area: str | None) -> str:
-    """Resuelve el area_id de escritura desde el PDP (fail-closed)."""
     alc = _permitidos(sub)
     if "*" in alc["areas"]:
         return area or "general"
@@ -113,8 +114,7 @@ def add(contenido: str, sub: str, thread_id: str, area: str | None, canal: str, 
     proj = proj[0] if proj and proj[0] != "*" else "johnny-engineering"
     emb = list(_get_model().embed([contenido]))[0].tolist()
 
-    # 1) Postgres (verdad, ACID)
-    with _conn(admin=True) as conn:
+    with psycopg.connect(ADMIN_CONN, autocommit=True) as conn:
         conv_id = conn.execute(
             "SELECT id FROM memoria.conversaciones WHERE area_id=%s AND thread_id=%s",
             (area_id, thread_id),
@@ -132,23 +132,20 @@ def add(contenido: str, sub: str, thread_id: str, area: str | None, canal: str, 
             (conv_id, rol, contenido, emb),
         )
 
-    # 2) Valkey (hot-path, fire-and-forget, nunca bloquea)
     try:
         v = _valkey()
         key = _vkey(area_id, thread_id)
         v.rpush(key, json.dumps({"rol": rol, "contenido": contenido, "ts": time.time()}))
-        v.ltrim(key, -50, -1)   # last 50
-        v.expire(key, 86400)    # 24h
+        v.ltrim(key, -50, -1)
+        v.expire(key, 86400)
     except Exception as e:
-        print(f"[warn] valkey no disponible (mensaje ya seguro en Postgres): {e}")
+        print(f"[warn] valkey no disponible (mensaje seguro en Postgres): {e}")
 
     print(f"[ok] mensaje añadido a conversación {thread_id} (área {area_id})")
 
 
 def read(sub: str, thread_id: str, area: str | None) -> None:
-    # cache-aside con VALIDACIÓN de scope (fail-closed): el área debe estar permitida
-    # ANTES de tocar Valkey, o se filtra por namespace sin verificar quién lee.
-    area_id = _get_area(sub, area)  # valida contra el PDP; sale con error si no autorizada
+    area_id = _get_area(sub, area)  # valida scope antes de tocar Valkey
 
     msgs = []
     try:
@@ -161,11 +158,10 @@ def read(sub: str, thread_id: str, area: str | None) -> None:
     if msgs:
         print(f"conversación {thread_id} (área {area_id}) desde VALKEY (hot): {len(msgs)} mensajes")
     else:
-        # fallthrough a Postgres (fuente de verdad, con RLS/función SECURITY DEFINER)
-        with _conn(admin=False) as conn:
+        with _conn(sub) as conn:
             res = conn.execute(
-                "SELECT rol, contenido, ts, canal, area_id FROM memoria.leer_conversacion(%s, %s, 50)",
-                (sub, thread_id),
+                "SELECT rol, contenido, ts, canal, area_id FROM memoria.leer_conversacion(%s, 50)",
+                (thread_id,),
             ).fetchall()
         msgs = [{"rol": r[0], "contenido": r[1], "ts": str(r[2])} for r in res]
         print(f"conversación {thread_id} desde POSTGRES (fallthrough): {len(msgs)} mensajes")
@@ -175,12 +171,11 @@ def read(sub: str, thread_id: str, area: str | None) -> None:
 
 
 def stats() -> None:
-    with _conn(admin=True) as conn:
+    with psycopg.connect(ADMIN_CONN, autocommit=True) as conn:
         n_conv = conn.execute("SELECT COUNT(*) FROM memoria.conversaciones").fetchone()[0]
         n_msg = conn.execute("SELECT COUNT(*) FROM memoria.mensajes").fetchone()[0]
     try:
-        v = _valkey()
-        vk = v.dbsize()
+        vk = _valkey().dbsize()
     except Exception:
         vk = "valkey no disponible"
     print(f"conversaciones: {n_conv} convs, {n_msg} mensajes (Postgres) | valkey keys: {vk}")
