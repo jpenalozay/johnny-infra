@@ -19,3 +19,4 @@ __pycache__/
 qdrant/.env
 control_access.json
 scripts/.env
+scripts/memoria.env

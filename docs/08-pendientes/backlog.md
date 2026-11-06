@@ -51,17 +51,17 @@
 - [ ] **Systemd unit / compose service para el gateway** (inyectar `GATEWAY_JWT_SECRET` por
       EnvironmentFile; hoy se arranca a mano, sin forma canónica de producción).
 
-### 5. Capa vectorial / memoria (Qdrant)
+### 5. Capa vectorial / memoria (Postgres + pgvector — ADR-0012)
 
-- [x] Qdrant levantado y asegurado (loopback + API key).
-- [x] Colección de memoria transversal con embeddings fastembed/ONNX (sin torch, 384-dim).
-- [x] Particionado por payload (`project_id` + `area_ids[]` + `tipo` + `estado` + `ref`) + índices keyword.
-- [x] Scope compuesto (`--project` obligatorio; `--area` calificada), sin leakage.
-- [x] Ingestión de `state.db` completo (38 documentos reales indexados, idempotente).
-- [x] Correcciones décimo hombre: ref canónico, índice area_ids, score_threshold, imagen pineada v1.20.0.
-- [ ] Sincronización automática `state.db` → Qdrant (re-ingesta al cambiar la BD, vía docs_agent/timer).
-- [ ] (Opcional) híbrido dense+sparse (BM25) para Recall@100 en español con morfología rica.
-- [ ] (Opcional) evaluar re-ranker multilingüe (cross-encoder) para orden fino en español.
+- [x] Migración de Qdrant → Postgres+pgvector: `memoria.py` + `schema_memoria.sql` (grafo + embeddings + chunks + RLS).
+- [x] Qdrant **apagado** (contenedor conservado, no eliminado).
+- [x] `memoria-gateway`/`pdp.py`/`qdrant_init.py` retirados (reemplazados por `memoria.py`).
+- [x] RLS nativo por rol/área + PDP como fuente de política (fail-closed, rol `memoria_app` sin BYPASSRLS).
+- [x] Ingestión de `state.db` completo (38 entidades + 38 chunks) con embedding en la misma fila.
+- [x] Tests (8) de control de acceso + RLS: root ve todo, empleado aislado, fail-closed.
+- [ ] Cerrar conexiones psycopg con `with` (evitar ResourceWarning en tests/large runs).
+- [ ] (Opcional) híbrido dense+sparse (BM25/ParadeDB) si se necesita léxico+semántico fusionado.
+- [ ] (Opcional) reabrir Qdrant SOLO si corpus >1-5M vectores o filtrado selectivo degrada (ADR-0012).
 
 ### 6. Documentación / portal
 
@@ -78,21 +78,19 @@
 
 ### 8. Aislamiento + identidad multicanál (destino multi-usuario — ADR-0010)
 
-- [x] `memoria-gateway` (`scripts/gateway.py`, FastAPI + JWT) como único punto de entrada, con PDP + scope-injector (fail-closed).
-- [x] PDP local (`scripts/pdp.py`): identidad/áreas/proyectos en `control_access.json` (Fase 1).
-- [x] Tests de aislamiento enforcing (`scripts/test_gateway.py`, 13 tests).
-- [x] Secreto JWT de entorno (sin hardcode), exigir `exp`+`iat`, quitar tag global `docs`.
+- [x] Frontera de aislamiento migrada a **RLS nativo de Postgres** (reemplaza gateway FastAPI+JWT).
+- [x] PDP local (`control_access.json`) como fuente de política; enforcement por RLS (fail-closed).
+- [x] Tests de aislamiento (8) verificando RLS por rol.
 - [ ] IdP **Authentik** self-hosted como única fuente de identidad (OIDC/OAuth2) — Fase 2.
 - [ ] Esquema `persona`/`area`(multi)/`rol`/`permiso` + `CHANNEL_LINK` (Telegram/WhatsApp/app/CLI → principal).
 - [ ] Pairing de canales débiles (Telegram/WhatsApp) vía OTP fuera-de-banda desde el canal fuerte (app/CLI).
-- [ ] Fase 2: migrar la frontera a pgvector + RLS (`FORCE ROW LEVEL SECURITY`) en Postgres dedicado.
 - [ ] Auditoría de acceso por canal (quién/área/query), reusando el patrón hash encadenado de trace.db.
 
-### 9. Memoria de grafos (decidido — ADR-0011, informe SOTA 2026)
+### 9. Memoria de grafos (decidido — ADR-0011)
 
 - [x] Investigación SOTA: control de acceso en grafos es Enterprise/pago; OSI-dedicados no traen RBAC.
-- [x] Decisión: modelar grafo en **Postgres + pgvector** (no motor dedicado) + PDP externo (ReBAC/KBAC/AuthZEN).
-- [ ] Implementar el modelo de grafo (nodos/aristas en Postgres: Usuario/Rol/Area/Proyecto/Entidad/Accion).
+- [x] Decisión: modelar grafo en **Postgres + pgvector** (no motor dedicado) + PDP/RLS.
+- [x] Esquema de grafo creado (`memoria.entidades` + `memoria.aristas` con embedding en la misma fila).
 - [ ] Integrar el PDP con ReBAC/KBAC (recorrido de autorización "¿qué puede alcanzar X?") sobre el grafo.
 - [ ] (Opcional, solo si carga relacional lo exige) elevar a Neo4j Community detrás del gateway.
 
