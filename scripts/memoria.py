@@ -5,17 +5,23 @@ Reemplaza a qdrant_init.py + gateway.py + pdp.py. Un solo motor para:
   - grafo (entidades + aristas),
   - embeddings de entidades (columna en la misma fila),
   - memoria semántica transversal (chunks),
-  - acceso por rol via RLS nativo (enforcement) + PDP local (fuente de política).
+  - acceso por rol via función SECURITY DEFINER memoria.buscar() (enforcement real,
+    sin GUC inyectable por el cliente).
 
-Identidad/scope (Fase 1, sin Authentik): control_access.json define persona -> areas/projects.
-El scope se inyecta en la sesión Postgres (SET app.project_id / app.area_ids) ANTES de consultar;
-RLS lo aplica de forma inamovible (fail-closed: sin scope, nada visible).
+Identidad (Fase 1, sin Authentik): control_access.json -> memoria.identidades (materializada
+por ingest). El scope se aplica DENTRO de la función SECURITY DEFINER, no en una variable
+de sesión que el cliente pueda escribir.
+
+Conexión:
+  · búsquedas → rol memoria_app (NO superuser; no puede leer tablas directamente, solo llamar
+    a memoria.buscar()).
+  · init/ingest (DDL/escritura) → rol postgres (admin), solo con --admin.
 
 Uso:
-  python3 scripts/memoria.py init                # aplica schema_memoria.sql
-  python3 scripts/memoria.py ingest              # carga state.db (38 docs) como entidades+chunks
-  python3 scripts/memoria.py search "texto" --sub emp-mkt [--project X] [--area Y]
-  python3 scripts/memoria.py stats
+  python3 scripts/memoria.py init --admin          # crea schema + rol + grants
+  python3 scripts/memoria.py ingest --admin        # carga state.db + materializa identidades
+  python3 scripts/memoria.py search "texto" --sub emp-mkt
+  python3 scripts/memoria.py stats --admin
 """
 from __future__ import annotations
 
@@ -25,15 +31,20 @@ import os
 import sys
 from pathlib import Path
 
-import psycopg  # psycopg3 (pip: psycopg[binary])
-from psycopg.types.json import Jsonb
+import psycopg
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE_DB = ROOT / "state.db"
 SCHEMA_SQL = Path(__file__).resolve().parent / "schema_memoria.sql"
 CONTROL_FILE = Path(__file__).resolve().parent / "control_access.json"
 
-PGCONN = os.environ.get("MEMORIA_DATABASE_URL", "postgresql://postgres:postgres@127.0.0.1:5432/irene")
+# Por defecto: rol memoria_app (RLS/función activos). El superuser solo con --admin.
+PGCONN = os.environ.get("MEMORIA_DATABASE_URL",
+                        "postgresql://memoria_app:memoria_app@127.0.0.1:5432/irene")
+ADMIN_CONN = os.environ.get("MEMORIA_ADMIN_DATABASE_URL",
+                            "postgresql://postgres:postgres@127.0.0.1:5432/irene")
+APP_PASSWORD = os.environ.get("MEMORIA_APP_PASSWORD", "memoria_app")
+
 MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 DIM = 384
 
@@ -52,9 +63,8 @@ def _embed(texts: list[str]):
     return [v.tolist() for v in _get_model().embed(texts)]
 
 
-# ---------- control de acceso (PDP local, reemplaza pdp.py) ----------
+# ---------- control de acceso (PDP local) ----------
 def permitidos(sub: str) -> dict:
-    """Fail-closed: sub desconocido => {areas:[], projects:[]}."""
     data = _load_control()
     p = data.get("personas", {}).get(sub)
     if p is None:
@@ -74,43 +84,23 @@ def _load_control() -> dict:
     return json.loads(CONTROL_FILE.read_text())
 
 
-# ---------- conexión / RLS scope ----------
-def _conn(scope: tuple[str, str] | None = None):
-    conn = psycopg.connect(PGCONN, autocommit=True)
-    if scope:
-        project_id, area_ids = scope
-        # is_local=false => persiste en la sesión (autocommit no la revierte)
-        conn.execute("SELECT set_config('app.project_id', %s, false)", (project_id,))
-        if area_ids == "*":
-            conn.execute("SELECT set_config('app.area_ids', '*', false)")
-        else:
-            arr = "{" + ",".join(json.loads(area_ids)) + "}"
-            conn.execute("SELECT set_config('app.area_ids', %s, false)", (arr,))
-    else:
-        conn.execute("SELECT set_config('app.project_id', '', false)")
-        conn.execute("SELECT set_config('app.area_ids', '{}', false)")
-    return conn
-
-
-def _scope(sub: str) -> tuple[str, str]:
-    alc = permitidos(sub)
-    areas = alc["areas"]
-    projects = alc["projects"]
-    if "*" in areas or "*" in projects:
-        return ("*", "*")  # root
-    proj = projects[0] if projects else ""
-    return (proj, json.dumps(areas))
+# ---------- conexión ----------
+def _conn(admin: bool = False):
+    url = ADMIN_CONN if admin else PGCONN
+    return psycopg.connect(url, autocommit=True)
 
 
 # ---------- comandos ----------
 def init() -> None:
-    sql = SCHEMA_SQL.read_text()
-    conn = _conn(("*", "*"))
-    # el schema ya incluye CREATE SCHEMA? no — crear schema primero
-    conn.execute("CREATE SCHEMA IF NOT EXISTS memoria")
-    # ejecutar el SQL completo (usa psycopg execute; el archivo no tiene placeholders)
-    conn.execute(sql)
-    print("[ok] schema memoria aplicado (extensión vector + entidades/aristas/chunks + RLS)")
+    with _conn(admin=True) as conn:
+        conn.execute("CREATE SCHEMA IF NOT EXISTS memoria")
+        # rol de aplicación (NO superuser, sin BYPASSRLS) — reproducible
+        if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname='memoria_app'").fetchone():
+            conn.execute("CREATE ROLE memoria_app LOGIN PASSWORD %s NOBYPASSRLS", (APP_PASSWORD,))
+        conn.execute("GRANT USAGE ON SCHEMA memoria TO memoria_app")
+        conn.execute(SCHEMA_SQL.read_text())
+        conn.execute("GRANT EXECUTE ON FUNCTION memoria.buscar(text, vector, int) TO memoria_app")
+        print("[ok] schema + rol memoria_app + función SECURITY DEFINER aplicados")
 
 
 def _rows_state_db() -> list[dict]:
@@ -141,89 +131,79 @@ def _rows_state_db() -> list[dict]:
 def ingest() -> None:
     rows = _rows_state_db()
     embeds = _embed([r["texto"] for r in rows])
-    conn = _conn(("*", "*"))
-    conn.execute("TRUNCATE memoria.entidades CASCADE")
-    for r, emb in zip(rows, embeds):
-        conn.execute(
-            """INSERT INTO memoria.entidades (ref, tipo, project_id, area_ids, estado, contenido, embedding)
-               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
-            (r["ref"], r["tipo"], r["project_id"], r["area_ids"], r["estado"], r["texto"], emb),
-        )
-        conn.execute(
-            """INSERT INTO memoria.chunks (ref, project_id, area_ids, texto, embedding)
-               VALUES (%s, %s, %s, %s, %s)""",
-            (r["ref"], r["project_id"], r["area_ids"], r["texto"], emb),
-        )
-    print(f"[ok] {len(rows)} entidades + {len(rows)} chunks indexados en Postgres+pgvector")
+
+    # materializar identidades desde control_access.json
+    ids = []
+    for sub, p in _load_control()["personas"].items():
+        areas = p.get("areas", [])
+        projects = p.get("projects", [])
+        es_root = "*" in areas or "*" in projects
+        ids.append((sub, projects[0] if projects and not es_root else "*",
+                    areas if not es_root else [], es_root))
+
+    with _conn(admin=True) as conn:
+        conn.execute("TRUNCATE memoria.entidades CASCADE")
+        conn.execute("TRUNCATE memoria.chunks CASCADE")
+        conn.execute("TRUNCATE memoria.aristas CASCADE")
+        conn.execute("TRUNCATE memoria.identidades CASCADE")
+
+        for sub, proj, areas, es_root in ids:
+            conn.execute(
+                "INSERT INTO memoria.identidades (sub, project_id, area_ids, es_root) "
+                "VALUES (%s, %s, %s, %s)",
+                (sub, proj, areas, es_root),
+            )
+        for r, emb in zip(rows, embeds):
+            conn.execute(
+                """INSERT INTO memoria.entidades (ref, tipo, project_id, area_ids, estado, contenido, embedding)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                (r["ref"], r["tipo"], r["project_id"], r["area_ids"], r["estado"], r["texto"], emb),
+            )
+            conn.execute(
+                """INSERT INTO memoria.chunks (ref, project_id, area_ids, texto, embedding)
+                   VALUES (%s, %s, %s, %s, %s)""",
+                (r["ref"], r["project_id"], r["area_ids"], r["texto"], emb),
+            )
+    print(f"[ok] {len(rows)} entidades + {len(rows)} chunks + {len(ids)} identidades indexados")
 
 
-def search(texto: str, sub: str, project_id: str | None, area: str | None) -> None:
-    alc = permitidos(sub)
-    if not alc["areas"] and not alc["projects"]:
-        print("ERROR: identidad sin permisos (fail-closed)", file=sys.stderr)
-        sys.exit(2)
-
-    scope = _scope(sub)
-    conn = _conn(scope)
+def search(texto: str, sub: str) -> None:
     emb = _embed([texto])[0]
-
-    conds = []
-    params: list = []
-    if project_id:
-        conds.append("project_id = %s")
-        params.append(project_id)
-    if area:
-        conds.append("%s = ANY(area_ids)")
-        params.append(area)
-    where = (" AND " + " AND ".join(conds)) if conds else ""
-
-    # params: filtros primero, luego emb (x2 para <=>)
-    sql = (
-        "SELECT ref, project_id, area_ids, tipo, estado, "
-        "1 - (embedding <=> %s::vector) AS score "
-        "FROM memoria.entidades "
-        "WHERE 1=1" + where +
-        " ORDER BY embedding <=> %s::vector LIMIT 5"
-    )
-    params_full = params + [emb, emb]
-
-    res = conn.execute(sql, tuple(params_full)).fetchall()
-    scope_label = f"sub={sub}" + (f" project={project_id}" if project_id else "") + (f" area={area}" if area else "")
-    print(f"consulta: '{texto}'  [{scope_label}]  → {len(res)} resultados")
+    with _conn(admin=False) as conn:
+        res = conn.execute(
+            "SELECT ref, project_id, area_ids, tipo, estado, score "
+            "FROM memoria.buscar(%s, %s::vector, 5)",
+            (sub, emb),
+        ).fetchall()
+    print(f"consulta: '{texto}'  [sub={sub}]  → {len(res)} resultados")
     for row in res:
         print(f"  · {row[0]} ({row[3]}/{row[4] or '-'}) areas={row[2]}  score={row[5]:.4f}")
 
 
 def stats() -> None:
-    conn = _conn(("*", "*"))
-    n_ent = conn.execute("SELECT COUNT(*) FROM memoria.entidades").fetchone()[0]
-    n_arr = conn.execute("SELECT COUNT(*) FROM memoria.aristas").fetchone()[0]
-    n_chk = conn.execute("SELECT COUNT(*) FROM memoria.chunks").fetchone()[0]
-    print(f"memoria Postgres+pgvector: entidades={n_ent} aristas={n_arr} chunks={n_chk}")
+    with _conn(admin=True) as conn:
+        n_ent = conn.execute("SELECT COUNT(*) FROM memoria.entidades").fetchone()[0]
+        n_arr = conn.execute("SELECT COUNT(*) FROM memoria.aristas").fetchone()[0]
+        n_chk = conn.execute("SELECT COUNT(*) FROM memoria.chunks").fetchone()[0]
+        n_ids = conn.execute("SELECT COUNT(*) FROM memoria.identidades").fetchone()[0]
+    print(f"memoria Postgres+pgvector: entidades={n_ent} aristas={n_arr} chunks={n_chk} identidades={n_ids}")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["init", "ingest", "search", "stats"])
     ap.add_argument("query", nargs="?", default="")
-    ap.add_argument("--sub", default="yony", help="identidad (para scope/RLS)")
-    ap.add_argument("--project", type=str)
-    ap.add_argument("--area", type=str)
+    ap.add_argument("--sub", default="yony", help="identidad (validada por memoria.buscar)")
     ap.add_argument("--admin", action="store_true",
-                    help="usar credenciales admin (DDL: init); por defecto rol memoria_app (RLS activo)")
+                    help="usar credenciales admin (DDL/escritura); por defecto rol memoria_app")
     args = ap.parse_args()
-
-    global PGCONN
-    if args.admin:
-        PGCONN = os.environ.get("MEMORIA_ADMIN_DATABASE_URL",
-                                "postgresql://postgres:postgres@127.0.0.1:5432/irene")
 
     if args.cmd == "init":
         init()
     elif args.cmd == "ingest":
         ingest()
     elif args.cmd == "search":
-        search(args.query, args.sub, args.project, args.area)
+        search(args.query, args.sub)
     elif args.cmd == "stats":
         stats()
     return 0

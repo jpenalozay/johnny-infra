@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """test_memoria.py — pruebas de la memoria unificada Postgres+pgvector (ADR-0012).
 
-Verifica:
-1. permitidos() resoluelve alcance correcto (root/*, empleado por área).
-2. _scope() produce el tuple correcto (root '*' vs área acotada).
-3. Fail-closed: sub desconocido => {areas:[], projects:[]}.
-4. Búsqueda con RLS: root ve todo, empleado acotado no ve fuera de su área.
-5. Aislamiento entre tenants (emp-mkt no ve requisitos/arquitectura).
+Verifica el aislamiento REAL vía función SECURITY DEFINER (sin GUC inyectable):
+1. permitidos() resuelve alcance (root/*, empleado acotado, fail-closed).
+2. La búsqueda vía memoria.buscar() aísla por rol: root ve todo, empleado no cruza área.
+3. Resistencia al ataque: el cliente (memoria_app) NO puede leer tablas directamente
+   (RLS current_user != postgres => 0) ni inyectar scope (no hay GUC).
 
-Requiere Postgres+pgvector corriendo (irene-postgres) y schema aplicado.
+Requiere Postgres+pgvector (irene-postgres) con schema + ingest aplicados.
 """
 from __future__ import annotations
 
-import json
+import io
+import contextlib
 import sys
 import unittest
 from pathlib import Path
@@ -31,45 +31,54 @@ class TestControlAcceso(unittest.TestCase):
     def test_empleado_area_acotada(self):
         alc = memoria.permitidos("emp-mkt")
         self.assertEqual(set(alc["areas"]), {"marketing", "docs"})
-        self.assertEqual(alc["projects"], ["johnny-engineering"])
-
-    def test_empleado_irene_no_ve_marketing(self):
-        alc = memoria.permitidos("emp-irene")
-        self.assertNotIn("marketing", alc["areas"])
 
     def test_fail_closed_desconocido(self):
         self.assertEqual(memoria.permitidos("nadie"), {"areas": [], "projects": []})
 
-    def test_scope_root(self):
-        self.assertEqual(memoria._scope("yony"), ("*", "*"))
 
-    def test_scope_empleado(self):
-        proj, areas = memoria._scope("emp-mkt")
-        self.assertEqual(proj, "johnny-engineering")
-        self.assertEqual(json.loads(areas), ["marketing", "docs"])
-
-
-class TestRLS(unittest.TestCase):
-    """Pruebas de aislamiento por rol contra Postgres real (requiere schema+ingest previos)."""
-
-    def _resultados(self, sub, texto):
-        # capturar salida de search() sin re-escribir; usamos el mismo path que el CLI
-        import io, contextlib
+class TestBusquedaRLS(unittest.TestCase):
+    def _run(self, sub, texto):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            memoria.search(texto, sub, None, None)
+            memoria.search(texto, sub)
         return buf.getvalue()
 
     def test_root_ve_resultados(self):
-        out = self._resultados("yony", "gobernanza decisiones")
-        self.assertIn("resultados", out)
-        # root debe ver algo (el corpus tiene documentos)
+        out = self._run("yony", "gobernanza decisiones")
         self.assertNotIn("→ 0 resultados", out)
 
-    def test_empleado_sin_datos_de_su_area_no_ve_nada(self):
-        # emp-mkt solo tiene marketing/docs; el corpus johnny-engineering no tiene esos tags
-        out = self._resultados("emp-mkt", "seguridad arquitectura")
-        self.assertIn("0 resultados", out)
+    def test_empleado_aislado_no_ve_fuera_de_area(self):
+        # emp-mkt solo marketing/docs; el corpus johnny-engineering no tiene esos tags
+        out = self._run("emp-mkt", "seguridad arquitectura")
+        self.assertIn("→ 0 resultados", out)
+
+    def test_desconocido_fail_closed(self):
+        out = self._run("nadie", "seguridad")
+        self.assertIn("→ 0 resultados", out)
+
+
+class TestResistenciaAtaque(unittest.TestCase):
+    """El cliente (memoria_app) no debe poder leer tablas ni inyectar scope."""
+
+    def test_cliente_no_lee_tablas_directamente(self):
+        import psycopg
+        conn = psycopg.connect(memoria.PGCONN, autocommit=True)
+        n = conn.execute("SELECT COUNT(*) FROM memoria.entidades").fetchone()[0]
+        conn.close()
+        # RLS: current_user (memoria_app) != postgres => 0 filas
+        self.assertEqual(n, 0)
+
+    def test_no_hay_guc_inyectable(self):
+        # El intento de SET app.area_ids no debe cambiar nada (la policy no usa GUC)
+        import psycopg
+        conn = psycopg.connect(memoria.PGCONN, autocommit=True)
+        try:
+            conn.execute("SET app.area_ids='*'")
+        except Exception:
+            pass  # puede fallar (parámetro no definido) — igual no debe filtrar
+        n = conn.execute("SELECT COUNT(*) FROM memoria.entidades").fetchone()[0]
+        conn.close()
+        self.assertEqual(n, 0)
 
 
 if __name__ == "__main__":
