@@ -76,7 +76,7 @@ MAPEO = {
     "REQ-FEAT-02": {
         "estado": "approved",
         "disenos": ["state_schema.sql", "cli.py", "trace_db.py"],
-        "tests": ["test_cli_ext.py", "test_trace_db.py"],
+        "tests": ["test_cli_ext.py", "test_docs_pipeline.py"],
     },
     "REQ-FEAT-03": {
         "estado": "approved",
@@ -86,7 +86,7 @@ MAPEO = {
     # ── no funcionales (NF) ─────────────────────────────────────────────────
     "REQ-NF-01": {  # decisión de stack (ADR-0001), no hay test unitario; verificado por arquitectura
         "estado": "approved",
-        "disenos": ["docs/adr/0001-stack-agéntico-self-hosted-de-johnny.md"],
+        "disenos": ["docs/adr/0001-stack-agentico-self-hosted-de-johnny.md"],
         "tests": [],
     },
     "REQ-NF-02": {

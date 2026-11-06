@@ -27,6 +27,41 @@ def conn() -> sqlite3.Connection:
     return c
 
 
+def check_drift_repo() -> list[str]:
+    """Verifica coherencia entre state.db/mapeo.py y el REPO REAL (no tautológico).
+
+    Detecta la desalineación que históricamente quedó silenciosa:
+      1. mapeo.py referencia un artefacto de diseño/test que NO existe en disco.
+      2. hay un ADR en docs/adr/ que no está cargado en state.db (o viceversa).
+    """
+    import mapeo
+    viol: list[str] = []
+
+    # 1. artefactos fantasma en mapeo.py (referencias a archivos que no existen)
+    for rid, m in mapeo.MAPEO.items():
+        for ref in m.get("disenos", []) + m.get("tests", []):
+            p = (ROOT / ref)
+            if not p.exists() and not (ROOT / "scripts" / ref).exists():
+                viol.append(f"mapeo[{rid}] referencia artefacto inexistente: {ref}")
+
+    # 2. ADRs en disco vs state.db (drift bidireccional)
+    c = conn()
+    ids_db = {r[0] for r in c.execute("SELECT id FROM adrs")}
+    adrs_disco = set()
+    import re
+    for p in (ROOT / "docs" / "adr").glob("*.md"):
+        m = re.search(r"\b(ADR-\d{4})\b", p.read_text(encoding="utf-8"))
+        if m:
+            adrs_disco.add(m.group(1))
+    c.close()
+    for adr in adrs_disco - ids_db:
+        viol.append(f"ADR {adr} en docs/adr/ pero AUSENTE en state.db (pipeline desactualizado)")
+    for adr in ids_db - adrs_disco:
+        viol.append(f"ADR {adr} en state.db pero sin .md en docs/adr/ (proyección desactualizada)")
+
+    return viol
+
+
 def check() -> tuple[int, list[str]]:
     c = conn()
     violations: list[str] = []
@@ -68,6 +103,9 @@ def check() -> tuple[int, list[str]]:
         "WHERE r.id IS NULL"
     ).fetchall():
         violations.append(f"SOL {r['id']} sin requisitos -> FAIL")
+
+    # 5. drift repo (mapeo → archivos reales; ADRs disco ↔ state.db)
+    violations.extend(check_drift_repo())
 
     total = c.execute("SELECT COUNT(*) FROM requisitos").fetchone()[0]
     c.close()
