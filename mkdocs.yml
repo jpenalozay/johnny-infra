@@ -36,6 +36,7 @@ nav:
       - ADR-0010: adr/0010-aislamiento-real-identidad-federada.md
       - ADR-0011: adr/0011-memoria-grafos-postgres-pdp.md
       - ADR-0013: adr/0013-cache-conversacion-valkey.md
+      - ADR-0014: adr/0014-historial-conversacion-cache-aside.md
   - Plantillas: templates/adr.md
 markdown_extensions:
   - admonition
