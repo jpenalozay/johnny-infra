@@ -160,6 +160,50 @@ class TestExtraccionYConflicto(unittest.TestCase):
                                      "el operador prefiere respuestas concisas y directas")
         self.assertEqual(conf, ref1, "el conflicto debe señalar exactamente el vecino recién insertado")
 
+    def test_conflicto_persistido_en_bd(self):
+        ref1 = f"hecho-p1-{uuid.uuid4().hex[:6]}"
+        ref2 = f"hecho-p2-{uuid.uuid4().hex[:6]}"
+        contenido = "el operador usa el editor Cursor IDE a diario"
+        memoria.extraer_hecho("yony", ref1, "hecho", "general", "johnny-engineering", contenido)
+        memoria.extraer_hecho("yony", ref2, "hecho", "general", "johnny-engineering", contenido)
+        with _admin() as c:
+            r = c.execute("SELECT conflicto_con FROM memoria.entidades WHERE ref=%s", (ref2,)).fetchone()
+        self.assertEqual(r[0], ref1, "el conflicto debe persistirse apuntando al vecino exacto")
+
+
+class TestMergeYConsolidacion(unittest.TestCase):
+    def setUp(self):
+        with _admin() as c:
+            c.execute("DELETE FROM memoria.entidades WHERE estado='hecho' AND ref LIKE 'hecho-%'")
+
+    def test_fusionar_merge_manual(self):
+        a = f"hecho-f1-{uuid.uuid4().hex[:6]}"
+        b = f"hecho-f2-{uuid.uuid4().hex[:6]}"
+        memoria.extraer_hecho("yony", a, "hecho", "general", "johnny-engineering", "dato A sobre el operador")
+        memoria.extraer_hecho("yony", b, "hecho", "general", "johnny-engineering", "dato B sobre el operador")
+        memoria.fusionar("yony", a, b)
+        with _admin() as c:
+            inv_a = c.execute("SELECT invalid_at IS NOT NULL FROM memoria.entidades WHERE ref=%s", (a,)).fetchone()[0]
+            cont_b = c.execute("SELECT contenido FROM memoria.entidades WHERE ref=%s", (b,)).fetchone()[0]
+        self.assertTrue(inv_a, "el origen debe quedar invalidado tras fusionar")
+        self.assertIn("dato A", cont_b, "el contenido del origen debe fusionarse en el destino")
+
+    def test_consolidar_offline_merge(self):
+        # dos hechos casi idénticos (redundantes) → consolidar() debe fusionarlos
+        a = f"hecho-r1-{uuid.uuid4().hex[:6]}"
+        b = f"hecho-r2-{uuid.uuid4().hex[:6]}"
+        memoria.extraer_hecho("yony", a, "hecho", "general", "johnny-engineering",
+                              "el operador prefiere respuestas en español")
+        memoria.extraer_hecho("yony", b, "hecho", "general", "johnny-engineering",
+                              "el operador prefiere respuestas en español")
+        n = memoria.consolidar("yony", umbral=0.95)
+        self.assertGreaterEqual(n, 1, "debe fusionar al menos un par redundante")
+        with _admin() as c:
+            vigentes = c.execute(
+                "SELECT COUNT(*) FROM memoria.entidades WHERE estado='hecho' AND invalid_at IS NULL "
+                "AND ref IN (%s,%s)", (a, b)).fetchone()[0]
+        self.assertEqual(vigentes, 1, "de los dos hechos redundantes solo debe quedar uno vigente")
+
 
 class TestCoreMemory(unittest.TestCase):
     def test_core_replace_y_append(self):

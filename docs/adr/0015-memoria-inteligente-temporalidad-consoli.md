@@ -15,8 +15,9 @@ premium confirmaron que el núcleo de almacenamiento es correcto, pero faltaban 
 
 ## Decisión
 
-1. **Temporalidad** (`valid_at`/`invalid_at`) en `entidades` y `chunks` (cierra REQ-MEM-02). Función
-   `memoria.invalidar(ref)` SECURITY DEFINER retracta el hecho en AMBAS tablas, con scope por identidad.
+1. **Temporalidad** (`valid_at`/`invalid_at`) en `entidades`, `chunks` y `aristas` (grafo temporal,
+   APEX-MEM). Función `memoria.invalidar(ref)` SECURITY DEFINER retracta el hecho en entidad+chunk,
+   con scope por identidad.
 2. **Consolidación/summarización** (patrón Letta/Redis "FIFO + recursive summary"): `conversaciones.resumen`
    + `mensajes.consolidado`. `memoria.set_resumen()` marca consolidado **exactamente** los mensajes con
    `ts <= cutoff` (race-safe: un mensaje llegado durante el resumen no se marca). Clave completa
@@ -32,6 +33,9 @@ premium confirmaron que el núcleo de almacenamiento es correcto, pero faltaban 
    `read()` valida cada entrada; si una falla, descarta TODO el hot cache y cae a Postgres (ADR-0014 cumplido).
    Límite honesto: protege contra corrupción/forja ciega, **no** contra un actor con acceso al código/secreto
    local (el secreto vive en el mismo proceso que expone `_signar`).
+7. **Merge de memorias redundantes** (SOTA Hybrid Curation-Consolidation): `memoria.fusionar(origen,destino)`
+   para merge manual y `memoria.consolidar(umbral)` para consolidación offline (fusiona entidades vigentes del
+   mismo tipo con cosine >= umbral y retracta el origen). TTL del hot cache configurable vía `WORKING_TTL`.
 
 ## Consecuencias
 

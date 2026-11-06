@@ -59,13 +59,13 @@ class DocsBase(unittest.TestCase):
 
 
 class TestETLAdrs(DocsBase):
-    def test_carga_15_adrs(self):
+    def test_carga_16_adrs(self):
         c = etl.conn()
         etl.load_schema(c)
         n = etl.load_adrs(c)
         c.commit()
         c.close()
-        self.assertEqual(n, 15, "deben cargarse los 15 ADRs (0000-0014), no solo 9")
+        self.assertEqual(n, 16, "deben cargarse los 16 ADRs (0000-0015)")
 
     def test_adrs_nuevos_presentes(self):
         c = etl.conn()
@@ -74,7 +74,7 @@ class TestETLAdrs(DocsBase):
         c.commit()
         ids = {r[0] for r in c.execute("SELECT id FROM adrs")}
         c.close()
-        for adr in ("ADR-0012", "ADR-0013", "ADR-0014"):
+        for adr in ("ADR-0012", "ADR-0013", "ADR-0014", "ADR-0015"):
             self.assertIn(adr, ids, f"{adr} debe estar en state.db")
 
     def test_nf_descripciones_sin_truncar(self):
@@ -137,11 +137,12 @@ class TestTraceDB(DocsBase):
 
     def test_detecta_satisfied_sin_test(self):
         c = self._load_full()
-        c.execute("UPDATE requisitos SET estado='satisfied' WHERE id='REQ-MEM-02'")
+        # REQ-INT-01 es draft sin test; forzarlo a satisfied debe violar la invariante
+        c.execute("UPDATE requisitos SET estado='satisfied' WHERE id='REQ-INT-01'")
         c.commit()
         c.close()
         _, viol = trace_db.check()
-        self.assertTrue(any("REQ-MEM-02" in v for v in viol),
+        self.assertTrue(any("REQ-INT-01" in v for v in viol),
                         "debe detectar satisfied sin test")
 
 

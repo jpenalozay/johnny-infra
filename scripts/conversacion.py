@@ -32,6 +32,8 @@ ADMIN_CONN = os.environ.get("MEMORIA_ADMIN_DATABASE_URL",
                             "postgresql://postgres:postgres@127.0.0.1:5432/irene")
 VALKEY_URL = os.environ.get("VALKEY_URL", "redis://127.0.0.1:6380/0")
 VALKEY_PASSWORD = os.environ.get("VALKEY_PASSWORD")
+# TTL del hot cache de conversación (configurable; ADR-0014 usa 24h por defecto)
+WORKING_TTL = int(os.environ.get("WORKING_TTL", "86400"))
 HOST, PORT, DBNAME = "127.0.0.1", "5432", "irene"
 
 CONTROL_FILE = Path(__file__).resolve().parent / "control_access.json"
@@ -170,7 +172,7 @@ def add(contenido: str, sub: str, thread_id: str, area: str | None, canal: str, 
         v.rpush(key, json.dumps({"rol": rol, "contenido": contenido, "ts": ts,
                                  "mac": _signar(rol, contenido, ts)}))
         v.ltrim(key, -50, -1)
-        v.expire(key, 86400)
+        v.expire(key, WORKING_TTL)
     except Exception as e:
         print(f"[warn] valkey no disponible (mensaje seguro en Postgres): {e}")
 

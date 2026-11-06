@@ -30,16 +30,19 @@ CREATE TABLE IF NOT EXISTS memoria.entidades (
     embedding   vector(384),
     valid_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     invalid_at  TIMESTAMPTZ,           -- NULL = vigente; fijado = expirado/retractado
+    conflicto_con TEXT,                -- ref del vecino semántico contradictorio (detección save-time)
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 4. Aristas (relaciones del grafo)
+-- 4. Aristas (relaciones del grafo) con temporalidad (grafo temporal, APEX-MEM)
 CREATE TABLE IF NOT EXISTS memoria.aristas (
     id          BIGSERIAL PRIMARY KEY,
     origen_id   BIGINT NOT NULL REFERENCES memoria.entidades(id) ON DELETE CASCADE,
     destino_id  BIGINT NOT NULL REFERENCES memoria.entidades(id) ON DELETE CASCADE,
     tipo_rel    TEXT NOT NULL,
     metadata    JSONB NOT NULL DEFAULT '{}',
+    valid_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    invalid_at  TIMESTAMPTZ,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -188,9 +191,11 @@ END;
 $$;
 
 -- Extracción automática sesión→hecho (SOTA Redis Agent Memory "asynchronous extraction"):
--- inserta/actualiza un hecho extraído de la conversación como entidad vigente.
+-- inserta/actualiza un hecho extraído de la conversación como entidad vigente, persistiendo
+-- conflicto si se detectó (detección save-time, MOSAIC).
 CREATE OR REPLACE FUNCTION memoria.agregar_hecho(
-    p_ref TEXT, p_tipo TEXT, p_project_id TEXT, p_area_id TEXT, p_contenido TEXT, p_emb vector
+    p_ref TEXT, p_tipo TEXT, p_project_id TEXT, p_area_id TEXT, p_contenido TEXT, p_emb vector,
+    p_conflicto_con TEXT DEFAULT NULL
 )
 RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
 DECLARE
@@ -203,9 +208,67 @@ BEGIN
             RAISE EXCEPTION 'área/proyecto no autorizado para esta identidad';
         END IF;
     END IF;
-    INSERT INTO memoria.entidades (ref, tipo, project_id, area_ids, estado, contenido, embedding, valid_at)
-    VALUES (p_ref, p_tipo, p_project_id, ARRAY[p_area_id], 'hecho', p_contenido, p_emb, now())
+    INSERT INTO memoria.entidades
+        (ref, tipo, project_id, area_ids, estado, contenido, embedding, valid_at, conflicto_con)
+    VALUES (p_ref, p_tipo, p_project_id, ARRAY[p_area_id], 'hecho', p_contenido, p_emb, now(), p_conflicto_con)
     ON CONFLICT (ref) DO UPDATE
-        SET contenido = EXCLUDED.contenido, valid_at = now(), invalid_at = NULL;
+        SET contenido = EXCLUDED.contenido, valid_at = now(), invalid_at = NULL,
+            conflicto_con = EXCLUDED.conflicto_con;
+END;
+$$;
+
+-- Merge de memorias redundantes (SOTA Hybrid Curation-Consolidation): fusiona el contenido
+-- de un hecho origen en otro destino y retracta el origen (entidad + chunk). SECURITY DEFINER.
+CREATE OR REPLACE FUNCTION memoria.fusionar(p_origen TEXT, p_destino TEXT)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+    r memoria.identidades%ROWTYPE;
+    src RECORD;
+    n INT;
+BEGIN
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
+    IF NOT FOUND THEN RAISE EXCEPTION 'identidad no mapeada (fail-closed)'; END IF;
+    SELECT contenido, project_id, area_ids INTO src FROM memoria.entidades WHERE ref = p_origen;
+    IF NOT FOUND THEN RAISE EXCEPTION 'origen % no existe', p_origen; END IF;
+    IF NOT r.es_root THEN
+        IF src.project_id <> r.project_id OR NOT (src.area_ids && r.area_ids) THEN
+            RAISE EXCEPTION 'origen fuera del scope de esta identidad';
+        END IF;
+    END IF;
+    UPDATE memoria.entidades SET contenido = contenido || E'\n' || src.contenido WHERE ref = p_destino;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    IF n = 0 THEN RAISE EXCEPTION 'destino % no existe', p_destino; END IF;
+    UPDATE memoria.entidades SET invalid_at = now() WHERE ref = p_origen;
+    UPDATE memoria.chunks    SET invalid_at = now() WHERE ref = p_origen;
+END;
+$$;
+
+-- Consolidación offline de memorias redundantes (SOTA Hybrid Curation-Consolidation):
+-- fusiona entidades vigentes del mismo tipo con cosine >= umbral dentro del scope.
+CREATE OR REPLACE FUNCTION memoria.consolidar(p_umbral FLOAT8 DEFAULT 0.97)
+RETURNS INT LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+    r memoria.identidades%ROWTYPE;
+    par RECORD;
+    n INT := 0;
+BEGIN
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
+    IF NOT FOUND THEN RAISE EXCEPTION 'identidad no mapeada (fail-closed)'; END IF;
+    FOR par IN
+        SELECT a.ref AS origen, b.ref AS destino
+        FROM memoria.entidades a JOIN memoria.entidades b ON a.id < b.id
+        WHERE a.invalid_at IS NULL AND b.invalid_at IS NULL
+          AND a.estado = 'hecho' AND b.estado = 'hecho' AND a.tipo = b.tipo
+          AND 1 - (a.embedding <=> b.embedding) >= p_umbral
+          AND (r.es_root OR (a.project_id = r.project_id AND a.area_ids && r.area_ids))
+    LOOP
+        UPDATE memoria.entidades SET contenido = contenido || E'\n' ||
+            (SELECT contenido FROM memoria.entidades WHERE ref = par.origen)
+        WHERE ref = par.destino;
+        UPDATE memoria.entidades SET invalid_at = now() WHERE ref = par.origen;
+        UPDATE memoria.chunks    SET invalid_at = now() WHERE ref = par.origen;
+        n := n + 1;
+    END LOOP;
+    RETURN n;
 END;
 $$;

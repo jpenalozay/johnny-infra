@@ -130,7 +130,9 @@ def init() -> None:
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.invalidar(text) TO " + role)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.core_append(text, text) TO " + role)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.core_replace(text, text) TO " + role)
-            conn.execute("GRANT EXECUTE ON FUNCTION memoria.agregar_hecho(text, text, text, text, text, vector) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.agregar_hecho(text, text, text, text, text, vector, text) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.fusionar(text, text) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.consolidar(float8) TO " + role)
     if changed:
         ROLE_PW_FILE.write_text(json.dumps(new_pw, indent=2))
     print(f"[ok] schema + {len(personas)} roles con contraseña ÚNICA + función SECURITY DEFINER (session_user)")
@@ -278,10 +280,25 @@ def extraer_hecho(sub: str, ref: str, tipo: str, area_id: str, project_id: str,
         ).fetchone()
         conflicto = row[0] if row and row[1] >= conflicto_umbral else None
         conn.execute(
-            "SELECT memoria.agregar_hecho(%s, %s, %s, %s, %s, %s::vector)",
-            (ref, tipo, project_id, area_id, contenido, emb),
+            "SELECT memoria.agregar_hecho(%s, %s, %s, %s, %s, %s::vector, %s)",
+            (ref, tipo, project_id, area_id, contenido, emb, conflicto),
         )
     return conflicto
+
+
+def fusionar(sub: str, ref_origen: str, ref_destino: str) -> None:
+    """Merge manual de un hecho redundante en otro (Hybrid Curation-Consolidation)."""
+    with _conn(admin=False, sub=sub) as conn:
+        conn.execute("SELECT memoria.fusionar(%s, %s)", (ref_origen, ref_destino))
+    print(f"[ok] {ref_origen} fusionado en {ref_destino} (origen invalidado)")
+
+
+def consolidar(sub: str, umbral: float = 0.97) -> int:
+    """Consolidación offline: fusiona memorias redundantes (mismo tipo, cosine >= umbral)."""
+    with _conn(admin=False, sub=sub) as conn:
+        n = conn.execute("SELECT memoria.consolidar(%s)", (umbral,)).fetchone()[0]
+    print(f"[ok] {n} memorias redundantes fusionadas")
+    return n
 
 
 def stats() -> None:

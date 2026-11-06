@@ -10,7 +10,7 @@
 | REQ-GOV-03 | SOL-003 | - | approved | - | - |
 | REQ-INT-01 | SOL-001 | - | draft | 03-diseno/diseno.md | - |
 | REQ-MEM-01 | SOL-001 | - | satisfied | 03-diseno/diseno.md | - |
-| REQ-MEM-02 | SOL-001 | - | draft | - | - |
+| REQ-MEM-02 | SOL-001 | - | satisfied | - | - |
 | REQ-MEM-03 | SOL-001 | - | approved | - | - |
 | REQ-NF-01 | - | - | approved | - | - |
 | REQ-NF-02 | - | - | draft | - | - |
