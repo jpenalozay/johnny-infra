@@ -40,6 +40,10 @@
 
 ### 4. Seguridad / robustez
 
+- [ ] **Cerrar `pg_hba.conf` de irene-postgres** — hoy en `trust` (conexión local como postgres sin
+      password, falla crítica detectada por décimo hombre). Aceptado por el usuario "por ahora"
+      (está trabajando); corregir luego con `scram-sha-256` + rotar `POSTGRES_PASSWORD=root` y
+      `memoria_app=memoria_app`.
 - [ ] **Parametrizar/whitelistear `table`/`col` en `cli.link`** — el f-string con
       `INSERT OR REPLACE` es puerta a inyección si un caller pasa input no validado.
 - [ ] **Mover chat ID de Telegram a variable de entorno** (hoy hardcodeado en `notify.py`),
@@ -93,6 +97,16 @@
 - [x] Esquema de grafo creado (`memoria.entidades` + `memoria.aristas` con embedding en la misma fila).
 - [ ] Integrar el PDP con ReBAC/KBAC (recorrido de autorización "¿qué puede alcanzar X?") sobre el grafo.
 - [ ] (Opcional, solo si carga relacional lo exige) elevar a Neo4j Community detrás del gateway.
+
+### 10. Caché + estado de conversación (decidido — ADR-0013)
+
+- [x] Working-memory/sesión → **Valkey 9** (BSD); Redis/Dragonfly descartados por licencia.
+- [x] Semantic cache → **custom sobre pgvector** (GPTCache descartado por maintenance+openai 0.28).
+- [x] Prompt/KV-cache → **no propio** (DeepSeek server-side; KV local solo con Mac/Ollama futuro).
+- [ ] Desplegar Valkey 9 en Docker (bind 127.0.0.1, allkeys-lru, sin AOF para la instancia de caché).
+- [ ] Implementar semantic cache custom (tabla `cache_semantica` + lookup por área + cosine 0.90-0.95).
+- [ ] Crear tablas persistentes de conversación (`conversacion`/`mensaje`/`conversacion_state`) con RLS FORCE + `memoria.leer_conversacion()`.
+- [ ] Instrumentar `prompt_cache_hit_tokens`/`miss_tokens` de DeepSeek para medir ahorro del context caching.
 
 ---
 
