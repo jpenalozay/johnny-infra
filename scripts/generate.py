@@ -109,8 +109,13 @@ def gen_documentos(c) -> dict[str, str]:
 
 
 def slug(t: str) -> str:
+    import unicodedata
+    # normaliza acentos (conversación → conversacion), colapsa guiones, ASCII seguro
+    t = unicodedata.normalize("NFKD", t)
+    t = "".join(ch for ch in t if not unicodedata.combining(ch))
     t = t.lower().replace(" ", "-")
     keep = "".join(ch for ch in t if ch.isalnum() or ch == "-")
+    keep = "-".join(seg for seg in keep.split("-") if seg)
     return keep[:40]
 
 

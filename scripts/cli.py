@@ -53,6 +53,20 @@ def _audit(actor: str, action: str, entity: str, detail: str = "") -> None:
         print(f"[warn] auditoría no disponible: {e}", file=sys.stderr)
 
 
+def _regenerate() -> None:
+    """Regenera la proyección docs/ desde state.db tras una mutación (best-effort).
+
+    La mutación ya está commiteada; si la regeneración falla, docs/ queda desactualizado
+    y se re-sincroniza con `pipeline.py` o `reify`. No debe bloquear la mutación.
+    """
+    import subprocess
+    try:
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "generate.py")],
+                       cwd=ROOT, capture_output=True, timeout=30)
+    except Exception:
+        pass
+
+
 def req_set(rid: str, nuevo: str) -> None:
     if nuevo not in STATES:
         print(f"estado inválido: {nuevo} (válidos: {sorted(STATES)})")
@@ -84,6 +98,7 @@ def req_set(rid: str, nuevo: str) -> None:
     finally:
         c.close()
     _audit("cli", "req-set", rid, f"{actual}->{nuevo}")
+    _regenerate()
     print(f"{rid}: {actual} -> {nuevo}")
 
 
@@ -97,6 +112,7 @@ def link(rid: str, table: str, col: str, valor: str) -> None:
     _log(c, "info", "cli", f"enlace {table}#{rid} = {valor}")
     c.commit()
     _audit("cli", "link", rid, f"{table}:{valor}")
+    _regenerate()
     print(f"{rid} -> {table}.{col} = {valor}")
     c.close()
 
@@ -114,6 +130,7 @@ def link_adr(rid: str, adr_id: str) -> None:
     _log(c, "info", "cli", f"requisito {rid} -> ADR {adr_id}")
     c.commit()
     _audit("cli", "link-adr", rid, adr_id)
+    _regenerate()
     print(f"{rid} -> ADR {adr_id}")
     c.close()
 

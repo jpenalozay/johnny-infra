@@ -22,6 +22,7 @@ SUITES = [
     ("test_scripts.py", False),
     ("test_audit_ext.py", False),
     ("test_cli_ext.py", False),
+    ("test_docs_pipeline.py", False),
     ("test_memoria.py", True),
     ("test_memoria_scope.py", True),
     ("test_conversacion.py", True),

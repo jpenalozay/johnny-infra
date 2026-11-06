@@ -14,6 +14,11 @@ import sqlite3
 import sys
 from pathlib import Path
 
+SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+
+import mapeo  # noqa: E402  (dato puro: estados/diseños/tests por requisito)
+
 ROOT = Path(__file__).resolve().parent.parent
 # ETL lee de la SNAPSHOT congelada (corpus original), NO de docs/ que es la
 # proyección que generate.py reescribe. Rompe la circularidad input=output.
@@ -81,6 +86,7 @@ def load_requisitos(c) -> tuple[int, list]:
         desc = re.sub(r"^\s*-\s*\*\*REQ-[A-Z]+-\d+\*\*\s*[—–-]\s*", "", line)
         desc = re.sub(r"\s*\.\s*Origen SOL-\d+.*$", "", desc)
         desc = re.sub(r"\s*\((Must|Should|Could)\)\s*`[^`]*`\s*$", "", desc).strip()
+        desc = mapeo.descripcion_para(rid, desc)  # corrige NF truncados en la snapshot
         c.execute(
             "INSERT OR REPLACE INTO requisitos(id,dominio,prioridad,estado,descripcion,origen_sol_id,adr_id) "
             "VALUES(?,?,?,?,?,?,?)",
@@ -91,10 +97,28 @@ def load_requisitos(c) -> tuple[int, list]:
     return n, rows
 
 
+def _adr_paths() -> list[Path]:
+    """Rutas de ADR: snapshot congelada (0000-0008) + docs/adr/ (0009-0014, creados tras la snapshot).
+
+    Deduplica por ID de ADR; la snapshot gana (contenido original). Los ADR 0009-0014
+    viven solo en docs/adr/ porque se escribieron en modo docs-as-code tras congelar la snapshot.
+    """
+    seen: dict[str, Path] = {}
+    for d in (DOCS / "adr", ROOT / "docs" / "adr"):
+        if not d.exists():
+            continue
+        for p in sorted(d.glob("*.md")):
+            text = p.read_text(encoding="utf-8")
+            m = re.search(r"\b(ADR-\d{4})\b", text)
+            key = m.group(1) if m else p.stem
+            seen.setdefault(key, p)
+    return list(seen.values())
+
+
 def load_adrs(c) -> int:
     """Parsea adr/*.md (frontmatter + contenido). Devuelve conteo."""
     n = 0
-    for p in sorted((DOCS / "adr").glob("*.md")):
+    for p in _adr_paths():
         text = p.read_text(encoding="utf-8")
         m = re.search(r"\b(ADR-\d{4})\b", text)
         if not m:
@@ -178,6 +202,39 @@ def load_trazabilidad(c) -> int:
     return n
 
 
+def apply_mapeo(c) -> dict:
+    """Aplica el mapeo canónico (mapeo.py): estado + diseño + test + descripción NF.
+
+    Refleja la implementación REAL (qué artefactos existen y qué tests la verifican),
+    no un estado declarado a mano. Idempotente (INSERT OR IGNORE).
+    """
+    reqs = c.execute("SELECT id FROM requisitos").fetchall()
+    n_diseno = n_test = n_estado = 0
+    for (rid,) in reqs:
+        estado = mapeo.estado_para(rid)
+        # solo actualiza el estado si el mapeo declara algo distinto de draft
+        if estado != "draft":
+            cur = c.execute("SELECT estado FROM requisitos WHERE id=?", (rid,)).fetchone()
+            if cur and cur[0] != estado:
+                c.execute("UPDATE requisitos SET estado=? WHERE id=?", (estado, rid))
+                n_estado += 1
+        for comp in mapeo.disenos_para(rid):
+            r = c.execute("SELECT 1 FROM requisito_diseno WHERE requisito_id=? AND componente=?",
+                          (rid, comp)).fetchone()
+            if not r:
+                c.execute("INSERT INTO requisito_diseno(requisito_id, componente) VALUES(?,?)",
+                          (rid, comp))
+                n_diseno += 1
+        for tr in mapeo.tests_para(rid):
+            r = c.execute("SELECT 1 FROM requisito_test WHERE requisito_id=? AND test_ref=?",
+                          (rid, tr)).fetchone()
+            if not r:
+                c.execute("INSERT INTO requisito_test(requisito_id, test_ref) VALUES(?,?)",
+                          (rid, tr))
+                n_test += 1
+    return {"estado": n_estado, "diseno": n_diseno, "test": n_test}
+
+
 def main() -> int:
     # Guard contra la deriva auditoría↔estado: el ETL es migración ÚNICA.
     # Re-ejecutarlo resetea state.db y borra enlaces que trace.db conserva.
@@ -200,6 +257,7 @@ def main() -> int:
     n_adr = load_adrs(c)
     n_doc = load_documentos(c)
     n_traz = load_trazabilidad(c)
+    mapeo_res = apply_mapeo(c)
     c.commit()
 
     # verificación
@@ -210,8 +268,11 @@ def main() -> int:
         "adrs": c2.execute("SELECT COUNT(*) FROM adrs").fetchone()[0],
         "documentos": c2.execute("SELECT COUNT(*) FROM documentos").fetchone()[0],
         "requisito_adr": c2.execute("SELECT COUNT(*) FROM requisito_adr").fetchone()[0],
+        "requisito_diseno": c2.execute("SELECT COUNT(*) FROM requisito_diseno").fetchone()[0],
+        "requisito_test": c2.execute("SELECT COUNT(*) FROM requisito_test").fetchone()[0],
     }
-    print(f"ETL: parseados SOL={n_sol} REQ={n_req} ADR={n_adr} DOC={n_doc} TRAZ={n_traz}")
+    print(f"ETL: parseados SOL={n_sol} REQ={n_req} ADR={n_adr} DOC={n_doc} TRAZ={n_traz} "
+          f"MAPEO={mapeo_res}")
     print(f"BD:   cargados  {counts}")
     print(f"Fidelidad: {'OK' if (n_req, n_adr) == (counts['requisitos'], counts['adrs']) else 'DESCUADRE'}")
     return 0
