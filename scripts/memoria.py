@@ -167,6 +167,32 @@ def ingest() -> None:
     print(f"[ok] {len(rows)} entidades + {len(rows)} chunks + {len(ids)} identidades indexados")
 
 
+def cache_lookup(sub: str, texto: str, umbral: float = 0.95):
+    """Devuelve respuesta cacheada si hay un hit semántico (dentro del scope del sub), o None."""
+    emb = _embed([texto])[0]
+    with _conn(admin=False) as conn:
+        row = conn.execute(
+            "SELECT respuesta, score FROM memoria.cache_lookup(%s, %s::vector, %s)",
+            (sub, emb, umbral),
+        ).fetchone()
+    if row:
+        return row[0], row[1]
+    return None, None
+
+
+def cache_store(sub: str, texto: str, respuesta: str, area_id: str, project_id: str) -> None:
+    import hashlib
+    emb = _embed([texto])[0]
+    with _conn(admin=True) as conn:
+        conn.execute(
+            "INSERT INTO memoria.cache_semantica (area_id, project_id, prompt_hash, query, respuesta, embedding) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (area_id, project_id, hashlib.sha256(texto.encode()).hexdigest()[:16],
+             texto, respuesta, emb),
+        )
+    print(f"[ok] respuesta cacheada para {area_id}")
+
+
 def search(texto: str, sub: str) -> None:
     emb = _embed([texto])[0]
     with _conn(admin=False) as conn:

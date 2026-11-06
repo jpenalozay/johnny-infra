@@ -1,0 +1,17 @@
+# Valkey 9 (BSD-3-Clause) — caché rápida / hot-path de conversación (ADR-0013/0014)
+# Caché DERIVADA y reconstruible: la verdad vive en Postgres. Evictable, TTL, sin AOF.
+services:
+  valkey:
+    image: valkey/valkey:8
+    container_name: valkey-cache
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6380:6379"   # solo loopback (6379 ya lo usa irene-redis; usamos 6380)
+    command: >
+      valkey-server
+      --requirepass "${VALKEY_PASSWORD:-cambia-esta-clave}"
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+      --appendonly no
+    environment:
+      VALKEY_PASSWORD: "${VALKEY_PASSWORD:-cambia-esta-clave}"
