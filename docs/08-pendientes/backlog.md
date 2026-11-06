@@ -23,18 +23,16 @@
 
 ### 2. Tests (cobertura)
 
-- [ ] Tests de `generate.py` (generador) y `etl.py` (ETL).
-- [ ] Tests de `cli.py` `link` / `link_adr` / `link-diseno` / `link-test` (persistencia +
-      coherencia columna/tabla).
-- [ ] Test del round-trip completo ETL → generate → re-ETL (donde ocurrió el bug de pérdida
-      de enlaces).
-- [ ] Tests de `trace_db.py` (el checker real contra BD) con una BD de prueba.
-- [ ] Tests de integridad del event log frente a reescritura de `prev_hash`.
+- [x] Tests de `generate.py` y `etl.py` — `test_docs_pipeline.py` (10 tests: ETL 16 ADRs, NF sin truncar, round-trip, mapeo, trace_db).
+- [x] Tests de `cli.py` — `test_cli_ext.py` (19 tests: transiciones, invariantes, links).
+- [x] Tests de `trace_db.py` contra BD de prueba — en `test_docs_pipeline.py`.
+- [x] Tests de integridad del event log (hash chain, tamper, TOCTOU) — `test_audit_ext.py` (16).
+- [ ] Test del round-trip completo ETL → generate → re-ETL (regresión del bug de pérdida de enlaces).
 
 ### 3. Datos / contenido (poblar la BD)
 
-- [ ] **Requisitos NF huérfanos**: REQ-NF-01..05 tienen `origen_sol_id NULL` y descripciones
-      truncadas (`.......`). Mapear una SOL o documentar que son objetivos transversales sin SOL.
+- [x] **Requisitos NF huérfanos/truncados** — descripciones completas restauradas en `mapeo.py`; el
+      `origen_sol_id NULL` se mantiene (los NF son objetivos transversales sin SOL; documentar o mapear).
 - [ ] **Poblar `texto_literal`** en solicitudes — capturar el pedido palabra por palabra
       (prometido en ADR-0004), hoy solo se guarda resumen/origen.
 
@@ -61,7 +59,7 @@
 - [x] Qdrant **apagado** (contenedor conservado, no eliminado).
 - [x] `memoria-gateway`/`pdp.py`/`qdrant_init.py` retirados (reemplazados por `memoria.py`).
 - [x] RLS nativo por rol/área + PDP como fuente de política (fail-closed, rol `memoria_app` sin BYPASSRLS).
-- [x] Ingestión de `state.db` completo (38 entidades + 38 chunks) con embedding en la misma fila.
+- [x] Ingestión de `state.db` completo (44 entidades + 44 chunks) con embedding en la misma fila.
 - [x] Tests (8) de control de acceso + RLS: root ve todo, empleado aislado, fail-closed.
 - [ ] Cerrar conexiones psycopg con `with` (evitar ResourceWarning en tests/large runs).
 - [ ] (Opcional) híbrido dense+sparse (BM25/ParadeDB) si se necesita léxico+semántico fusionado.
@@ -104,8 +102,8 @@
 - [x] Semantic cache → **custom sobre pgvector** (GPTCache descartado por maintenance+openai 0.28).
 - [x] Prompt/KV-cache → **no propio** (DeepSeek server-side; KV local solo con Mac/Ollama futuro).
 - [ ] Desplegar Valkey 9 en Docker (bind 127.0.0.1, allkeys-lru, sin AOF para la instancia de caché).
-- [ ] Implementar semantic cache custom (tabla `cache_semantica` + lookup por área + cosine 0.90-0.95).
-- [ ] Crear tablas persistentes de conversación (`conversacion`/`mensaje`/`conversacion_state`) con RLS FORCE + `memoria.leer_conversacion()`.
+- [x] Implementar semantic cache custom (tabla `cache_semantica` + lookup por área + cosine 0.90-0.95).
+- [x] Crear tablas persistentes de conversación (`conversaciones`/`mensajes`) con RLS FORCE + `memoria.leer_conversacion()`.
 - [ ] Instrumentar `prompt_cache_hit_tokens`/`miss_tokens` de DeepSeek para medir ahorro del context caching.
 
 ### 11. Hallazgos décimo hombre gpt-5.4 (2026-11-05) — corregidos y pendientes
@@ -118,16 +116,16 @@ Corregidos (commit `8f77c80`):
 - [x] Fugas de conexión SQLite en `cli.py`/`trace_db.py`.
 
 Pendientes de DISEÑO (requieren decisión de Johnny — no se tocan sin confirmar):
-- [ ] **Valkey suplanta a Postgres (poisoning)** — el read-path confía en el hot cache sin validar
-      autenticidad; un mensaje forjado en Valkey se sirve aunque Postgres siga en 0. Opciones: MAC/firma
-      por entrada, validar contra Postgres en hit, o bajar el claim de ADR-0014 a "caché disciplinar".
+- [x] **Valkey suplanta a Postgres (poisoning)** — RESUELTO: HMAC-SHA256 por entrada; `read()` valida y
+      descarta a Postgres ante forja (ADR-0015). Límite restante: no resiste actor local con acceso al código.
 - [ ] **Bypass cross-tenant vía Valkey crudo** — la app niega el acceso, pero leer la clave Valkey directa
-      entrega el secreto. Requiere ACL por tenant o instancias separadas (Fase 2). Mismo espíritu que el P1 ya anotado.
+      con credenciales válidas entrega el secreto. Requiere ACL por tenant o instancias separadas (Fase 2).
 - [ ] **`pg_hba` trust dentro del contenedor** — `docker exec ... psql -U memoria_yony` entra SIN password
       (colapsa el modelo de credencial única por rol); fuera del host SCRAM sí protege. Reforzar `local`/loopback.
+      (Este es el único pendiente de seguridad que Johnny pidió dejar "por ahora".)
 - [ ] **`scripts/pdp.py` NO existe** — ADR-0011/0013 lo citan como árbitro; el enforcement real es
       SECURITY DEFINER + `session_user` + `control_access.json`. Reconciliar ADRs con la implementación real.
-- [ ] **ADR-0013 working-memory TTL** — el código usa TTL fijo 24h; el ADR describe 15m-4h por tipo. Alinear.
+- [x] **ADR-0013 working-memory TTL** — RESUELTO: TTL configurable vía `WORKING_TTL` (default 24h).
 - [ ] Pruebas débiles restantes: negativas vacías en `test_seguridad_ext` (sin fixture positivo local),
       tests de integración que usan estado global (`COUNT(*) > 0`), `TestReusoConexion` no simula reuso real.
 - [ ] **End-truncation del audit log** — el hash chain NO detecta borrado del final; anclar head externo (git/signature).
@@ -151,8 +149,20 @@ Límites honestos documentados (NO son bugs mecánicos; requieren decisión si s
       o separar secreto/servicio (Fase 2). Documentado en ADR-0015.
 - [ ] **Detección de conflicto evadible por paráfrasis** (umbral cosine 0.95 fijo) — para robustez real,
       comparación por sujeto/slot/tipo + paso simbólico (MOSAIC completo), no solo cosine. Fase 2.
-- [ ] **Working-memory TTL** (ADR-0013 15m-4h) sigue sin implementar — Valkey conv:* usa TTL 24h fijo.
 - [ ] Endurecer `read()`: `except Exception: msgs=[]` no loggea la causa del fallo de Valkey.
+
+### 13. Cierre adversarial gpt-5.4 (2026-11-06) — bugs corregidos
+
+Corregidos (commit `b0a7df3`):
+- [x] CRÍTICO: `<> ANY(r.area_ids)` rompía todas las escrituras non-root multi-área → `NOT (p_area_id = ANY(...))`.
+- [x] `fusionar()` validaba solo origen, no destino → valida ambos + advisory lock + idempotente.
+- [x] `consolidar()` sin validar umbral → umbral [0,1]; además ya no fusiona contradicciones.
+- [x] `conflicto_con` cross-proyecto → validado contra scope.
+- [x] `invalidar()` no retractaba aristas → grafo temporal coherente.
+- [x] Test cross-capa del revisor integrado (`test_integracion_cross_capa_cierre.py`, 3 tests).
+
+Pendiente de Fase 2 (decisión, no bug):
+- [ ] Conflicto cosine-only evadible por paráfrasis → comparación por sujeto/slot/tipo (MOSAIC completo).
 
 ---
 

@@ -34,9 +34,8 @@ premium confirmaron que el núcleo de almacenamiento es correcto, pero faltaban 
    Límite honesto: protege contra corrupción/forja ciega, **no** contra un actor con acceso al código/secreto
    local (el secreto vive en el mismo proceso que expone `_signar`).
 7. **Merge de memorias redundantes** (SOTA Hybrid Curation-Consolidation): `memoria.fusionar(origen,destino)`
-   (merge manual, valida scope de origen Y destino, race-safe con advisory lock) y `memoria.consolidar(umbral)`
-   (consolidación offline: fusiona SOLO duplicados exactos y marca `conflicto_con` en similares-distintos,
-   sin mezclar contradicciones; umbral validado [0,1]). TTL del hot cache configurable vía `WORKING_TTL`.
+   para merge manual y `memoria.consolidar(umbral)` para consolidación offline (fusiona entidades vigentes del
+   mismo tipo con cosine >= umbral y retracta el origen). TTL del hot cache configurable vía `WORKING_TTL`.
 
 ## Consecuencias
 

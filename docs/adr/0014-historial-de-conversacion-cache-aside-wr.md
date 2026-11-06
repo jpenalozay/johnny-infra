@@ -19,7 +19,7 @@ completo para respuesta rápida también en Redis/Valkey". Se analizó con déci
 2. **Valkey es una caché derivada y reconstruible** (NO una segunda fuente de verdad). Patrón
    **cache-aside + write-through selectivo**:
    - **Write-path**: mensaje → INSERT en Postgres (transacción ACID) → `RPUSH` a Valkey (fire-and-forget,
-     nunca bloquea) + `LTRIM` last N + `EXPIRE 24h`.
+     nunca bloquea) + `LTRIM` last N + `EXPIRE` (TTL configurable vía `WORKING_TTL`, default 86400s).
    - **Read-path**: `LRANGE` Valkey (hit) → si miss, `SELECT` en Postgres (fallthrough) + re-promoción opcional.
    - **Coherencia**: no hay sync bidireccional; Valkey es derivado, TTL corto, reconstruible por fallthrough.
 3. **Rechazada la doble-escritura literal** (dos system-of-records): drift irresoluble, sin 2PC
@@ -28,8 +28,11 @@ completo para respuesta rápida también en Redis/Valkey". Se analizó con déci
    inmutable/tamper-evident** sigue en `trace.db` (SQLite append-only, hash encadenado). Son dos
    cosas distintas — no meter el event-log en pgvector ni en Valkey.
 5. **Aislamiento por rol**: en Postgres vía RLS/SECURITY-DEFINER; en Valkey por **namespace
-   `conv:{area_id}:{session_id}`** gobernado por el PDP/PEP (mismo scope de la identidad), con
-   `requirepass` + bind loopback. Límite honesto: Valkey no tiene RLS (igual que Qdrant antes).
+   `conv:{project_id}:{area_id}:{thread_id}`** gobernado por el PDP/PEP (mismo scope de la identidad), con
+   `requirepass` + bind loopback. Cada entrada lleva HMAC-SHA256 (secreto = `VALKEY_PASSWORD`); si una
+   entrada no valida, `read()` descarta TODO el hot cache y cae a Postgres (anti-poisoning, ADR-0015).
+   Límite honesto: Valkey no tiene RLS (igual que Qdrant antes) y el HMAC no resiste actor local con
+   acceso al código.
 
 ## Consecuencias
 
