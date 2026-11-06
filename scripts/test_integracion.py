@@ -48,7 +48,7 @@ class TestIntegracion(unittest.TestCase):
         self.assertIn("decisión de arquitectura registrada", out_read)
 
     def test_semantic_cache_hit_root(self):
-        memoria.cache_store("¿qué es Qdrant?", "motor vectorial", "general", "johnny-engineering")
+        memoria.cache_store("yony", "¿qué es Qdrant?", "motor vectorial", "general", "johnny-engineering")
         respuesta, score = memoria.cache_lookup("yony", "¿qué es Qdrant?", umbral=0.90)
         self.assertIsNotNone(respuesta)
         self.assertEqual(respuesta, "motor vectorial")

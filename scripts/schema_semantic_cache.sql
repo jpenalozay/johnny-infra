@@ -55,3 +55,27 @@ $$;
 ALTER TABLE memoria.cache_semantica ENABLE ROW LEVEL SECURITY;
 CREATE POLICY solo_dueño_cache ON memoria.cache_semantica USING (current_user = 'postgres');
 ALTER TABLE memoria.cache_semantica FORCE ROW LEVEL SECURITY;
+
+-- Escritura SECURITY DEFINER: valida el área/proyecto contra el scope de session_user.
+-- Cierra el envenenamiento cross-tenant (un rol no puede cachear en área ajena).
+CREATE OR REPLACE FUNCTION memoria.cache_guardar(
+    p_area_id TEXT, p_project_id TEXT, p_prompt_hash TEXT,
+    p_query TEXT, p_respuesta TEXT, p_emb vector
+)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+    r memoria.identidades%ROWTYPE;
+BEGIN
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'identidad no mapeada (fail-closed)';
+    END IF;
+    IF NOT r.es_root THEN
+        IF p_area_id <> ANY(r.area_ids) OR p_project_id <> r.project_id THEN
+            RAISE EXCEPTION 'área/proyecto no autorizado para esta identidad';
+        END IF;
+    END IF;
+    INSERT INTO memoria.cache_semantica (area_id, project_id, prompt_hash, query, respuesta, embedding)
+    VALUES (p_area_id, p_project_id, p_prompt_hash, p_query, p_respuesta, p_emb);
+END;
+$$;

@@ -32,14 +32,24 @@ CONTROL_FILE = Path(__file__).resolve().parent / "control_access.json"
 
 ADMIN_CONN = os.environ.get("MEMORIA_ADMIN_DATABASE_URL",
                             "postgresql://postgres:postgres@127.0.0.1:5432/irene")
-APP_PASSWORD = os.environ.get("MEMORIA_APP_PASSWORD", "memoria_app")
 HOST = "127.0.0.1"
 PORT = "5432"
 DBNAME = "irene"
 
+# Contraseñas POR ROL (no compartidas): session_user solo es frontera si cada identidad
+# tiene credencial propia. Se generan en init() y se guardan en role_passwords.json (gitignored).
+ROLE_PW_FILE = Path(__file__).resolve().parent / "role_passwords.json"
+
 MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
 _model = None
+
+
+def _role_passwords() -> dict:
+    if ROLE_PW_FILE.exists():
+        import json as _json
+        return _json.loads(ROLE_PW_FILE.read_text())
+    return {}
 
 
 def _get_model():
@@ -81,24 +91,45 @@ def _conn(admin: bool = False, sub: str | None = None):
     if admin:
         return psycopg.connect(ADMIN_CONN, autocommit=True)
     role = _db_role(sub)
+    pw = _role_passwords().get(role)
+    if not pw:
+        raise RuntimeError(f"rol {role} sin contraseña (ejecuta init --admin primero)")
     return psycopg.connect(
-        f"postgresql://{role}:{APP_PASSWORD}@{HOST}:{PORT}/{DBNAME}", autocommit=True)
+        f"postgresql://{role}:{pw}@{HOST}:{PORT}/{DBNAME}", autocommit=True)
 
 
 def init() -> None:
+    import secrets
     personas = _load_control()["personas"]
+    existing_pw = _role_passwords()
+    new_pw = dict(existing_pw)
+    changed = False
+    for sub in personas:
+        role = _db_role(sub)
+        if role not in new_pw:
+            new_pw[role] = secrets.token_urlsafe(24)
+            changed = True
     with _conn(admin=True) as conn:
         conn.execute("CREATE SCHEMA IF NOT EXISTS memoria")
         for sub in personas:
             role = _db_role(sub)
             if not conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,)).fetchone():
-                # CREATE ROLE no admite parámetro en PASSWORD; APP_PASSWORD es config controlada
-                conn.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{APP_PASSWORD}' NOBYPASSRLS")
+                conn.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{new_pw[role]}' NOBYPASSRLS")
+            else:
+                # rota la contraseña al valor (único) del archivo
+                conn.execute(f"ALTER ROLE {role} PASSWORD '{new_pw[role]}'")
             conn.execute("GRANT USAGE ON SCHEMA memoria TO " + role)
         conn.execute(SCHEMA_SQL.read_text())
+        # semantic cache (schema + grants) — reproducible
+        cache_sql = (Path(__file__).resolve().parent / "schema_semantic_cache.sql").read_text()
+        conn.execute(cache_sql)
         for role in [_db_role(s) for s in personas]:
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.buscar(vector, int) TO " + role)
-        print(f"[ok] schema + {len(personas)} roles de identidad + función SECURITY DEFINER (session_user)")
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.cache_lookup(vector, float8) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.cache_guardar(text, text, text, text, text, vector) TO " + role)
+    if changed:
+        ROLE_PW_FILE.write_text(json.dumps(new_pw, indent=2))
+    print(f"[ok] schema + {len(personas)} roles con contraseña ÚNICA + función SECURITY DEFINER (session_user)")
 
 
 def _rows_state_db() -> list[dict]:
@@ -181,6 +212,9 @@ def search(texto: str, sub: str) -> None:
 
 
 def cache_lookup(sub: str, texto: str, umbral: float = 0.95):
+    # rechaza umbral inválido (<=0 o >1) que serviría cualquier fila sin filtro de similitud
+    if not (0 < umbral <= 1.0):
+        return None, None
     emb = _embed([texto])[0]
     with _conn(admin=False, sub=sub) as conn:
         row = conn.execute(
@@ -192,13 +226,13 @@ def cache_lookup(sub: str, texto: str, umbral: float = 0.95):
     return None, None
 
 
-def cache_store(texto: str, respuesta: str, area_id: str, project_id: str) -> None:
+def cache_store(sub: str, texto: str, respuesta: str, area_id: str, project_id: str) -> None:
     import hashlib
     emb = _embed([texto])[0]
-    with _conn(admin=True) as conn:
+    # escritura SECURITY DEFINER con validación de scope (session_user); no usa admin
+    with _conn(admin=False, sub=sub) as conn:
         conn.execute(
-            "INSERT INTO memoria.cache_semantica (area_id, project_id, prompt_hash, query, respuesta, embedding) "
-            "VALUES (%s, %s, %s, %s, %s, %s)",
+            "SELECT memoria.cache_guardar(%s, %s, %s, %s, %s, %s::vector)",
             (area_id, project_id, hashlib.sha256(texto.encode()).hexdigest()[:16],
              texto, respuesta, emb),
         )

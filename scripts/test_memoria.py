@@ -58,10 +58,13 @@ class TestBusquedaSessionUser(unittest.TestCase):
 class TestSinSpoofing(unittest.TestCase):
     """El rol de conexión (session_user) decide el scope; no hay parámetro de sub en SQL."""
 
+    def _pw(self):
+        return memoria._role_passwords()["memoria_emp_mkt"]
+
     def test_funcion_no_acepta_sub_param(self):
         import psycopg
         conn = psycopg.connect(
-            f"postgresql://memoria_emp_mkt:{memoria.APP_PASSWORD}@127.0.0.1:5432/irene",
+            f"postgresql://memoria_emp_mkt:{self._pw()}@127.0.0.1:5432/irene",
             autocommit=True)
         n = conn.execute(
             "SELECT COUNT(*) FROM memoria.buscar(%s::vector, 50)",
@@ -73,7 +76,7 @@ class TestSinSpoofing(unittest.TestCase):
     def test_cliente_no_lee_tablas_directamente(self):
         import psycopg
         conn = psycopg.connect(
-            f"postgresql://memoria_emp_mkt:{memoria.APP_PASSWORD}@127.0.0.1:5432/irene",
+            f"postgresql://memoria_emp_mkt:{self._pw()}@127.0.0.1:5432/irene",
             autocommit=True)
         # el rol de identidad NO tiene SELECT sobre las tablas (solo EXECUTE en la función)
         with self.assertRaises(psycopg.errors.InsufficientPrivilege):

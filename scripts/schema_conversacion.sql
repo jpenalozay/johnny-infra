@@ -67,3 +67,34 @@ CREATE POLICY solo_dueño_convs ON memoria.conversaciones USING (current_user = 
 CREATE POLICY solo_dueño_msgs  ON memoria.mensajes      USING (current_user = 'postgres');
 ALTER TABLE memoria.conversaciones FORCE ROW LEVEL SECURITY;
 ALTER TABLE memoria.mensajes      FORCE ROW LEVEL SECURITY;
+
+-- UNIQUE para upsert atómico (cierra el race de conversaciones duplicadas)
+ALTER TABLE memoria.conversaciones ADD CONSTRAINT uq_conv_area_thread UNIQUE (area_id, thread_id);
+
+-- Escritura SECURITY DEFINER: valida el área/proyecto contra session_user y escribe atómico.
+CREATE OR REPLACE FUNCTION memoria.add_mensaje(
+    p_area_id TEXT, p_project_id TEXT, p_thread_id TEXT,
+    p_canal TEXT, p_rol TEXT, p_contenido TEXT, p_emb vector
+)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+    r memoria.identidades%ROWTYPE;
+    cid BIGINT;
+BEGIN
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'identidad no mapeada (fail-closed)';
+    END IF;
+    IF NOT r.es_root THEN
+        IF p_area_id <> ANY(r.area_ids) OR p_project_id <> r.project_id THEN
+            RAISE EXCEPTION 'área/proyecto no autorizado para esta identidad';
+        END IF;
+    END IF;
+    INSERT INTO memoria.conversaciones (area_id, project_id, canal, thread_id)
+    VALUES (p_area_id, p_project_id, p_canal, p_thread_id)
+    ON CONFLICT (area_id, thread_id) DO NOTHING;
+    SELECT id INTO cid FROM memoria.conversaciones WHERE area_id = p_area_id AND thread_id = p_thread_id;
+    INSERT INTO memoria.mensajes (conversacion_id, rol, contenido, embedding)
+    VALUES (cid, p_rol, p_contenido, p_emb);
+END;
+$$;

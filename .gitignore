@@ -21,3 +21,4 @@ control_access.json
 scripts/.env
 scripts/memoria.env
 valkey/.env
+scripts/role_passwords.json

@@ -28,14 +28,20 @@ SCHEMA_SQL = Path(__file__).resolve().parent / "schema_conversacion.sql"
 
 ADMIN_CONN = os.environ.get("MEMORIA_ADMIN_DATABASE_URL",
                             "postgresql://postgres:postgres@127.0.0.1:5432/irene")
-APP_PASSWORD = os.environ.get("MEMORIA_APP_PASSWORD", "memoria_app")
 VALKEY_URL = os.environ.get("VALKEY_URL", "redis://127.0.0.1:6380/0")
 VALKEY_PASSWORD = os.environ.get("VALKEY_PASSWORD")
 HOST, PORT, DBNAME = "127.0.0.1", "5432", "irene"
 
 CONTROL_FILE = Path(__file__).resolve().parent / "control_access.json"
+ROLE_PW_FILE = Path(__file__).resolve().parent / "role_passwords.json"
 
 _model = None
+
+
+def _role_passwords() -> dict:
+    if ROLE_PW_FILE.exists():
+        return json.loads(ROLE_PW_FILE.read_text())
+    return {}
 
 
 def _get_model():
@@ -65,7 +71,10 @@ def _db_role(sub: str) -> str:
 
 def _conn(sub: str):
     role = _db_role(sub)
-    return psycopg.connect(f"postgresql://{role}:{APP_PASSWORD}@{HOST}:{PORT}/{DBNAME}", autocommit=True)
+    pw = _role_passwords().get(role)
+    if not pw:
+        raise RuntimeError(f"rol {role} sin contraseña (ejecuta memoria.py init --admin primero)")
+    return psycopg.connect(f"postgresql://{role}:{pw}@{HOST}:{PORT}/{DBNAME}", autocommit=True)
 
 
 def _valkey():
@@ -88,8 +97,10 @@ def init() -> None:
     with psycopg.connect(ADMIN_CONN, autocommit=True) as conn:
         conn.execute(SCHEMA_SQL.read_text())
         for sub in _load_control()["personas"]:
-            conn.execute("GRANT EXECUTE ON FUNCTION memoria.leer_conversacion(text, int) TO " + _db_role(sub))
-        print("[ok] schema conversación + leer_conversacion (session_user) aplicados")
+            role = _db_role(sub)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.leer_conversacion(text, int) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.add_mensaje(text, text, text, text, text, text, vector) TO " + role)
+        print("[ok] schema conversación + leer_conversacion/add_mensaje (session_user) aplicados")
 
 
 def _get_area(sub: str, area: str | None) -> str:
@@ -114,22 +125,11 @@ def add(contenido: str, sub: str, thread_id: str, area: str | None, canal: str, 
     proj = proj[0] if proj and proj[0] != "*" else "johnny-engineering"
     emb = list(_get_model().embed([contenido]))[0].tolist()
 
-    with psycopg.connect(ADMIN_CONN, autocommit=True) as conn:
-        conv_id = conn.execute(
-            "SELECT id FROM memoria.conversaciones WHERE area_id=%s AND thread_id=%s",
-            (area_id, thread_id),
-        ).fetchone()
-        if conv_id is None:
-            conv_id = conn.execute(
-                "INSERT INTO memoria.conversaciones (area_id, project_id, canal, thread_id) "
-                "VALUES (%s, %s, %s, %s) RETURNING id",
-                (area_id, proj, canal, thread_id),
-            ).fetchone()
-        conv_id = conv_id[0]
+    # escritura SECURITY DEFINER con validación de scope (session_user); no usa admin
+    with _conn(sub) as conn:
         conn.execute(
-            "INSERT INTO memoria.mensajes (conversacion_id, rol, contenido, embedding) "
-            "VALUES (%s, %s, %s, %s)",
-            (conv_id, rol, contenido, emb),
+            "SELECT memoria.add_mensaje(%s, %s, %s, %s, %s, %s, %s::vector)",
+            (area_id, proj, thread_id, canal, rol, contenido, emb),
         )
 
     try:
