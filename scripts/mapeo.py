@@ -79,7 +79,7 @@ MAPEO = {
         "tests": ["test_cli_ext.py", "test_docs_pipeline.py"],
     },
     "REQ-FEAT-03": {
-        "estado": "approved",
+        "estado": "draft",  # texto_literal modelado pero NO poblado ni proyectado de punta a punta (backlog)
         "disenos": ["etl.py"],
         "tests": ["test_scripts.py"],
     },

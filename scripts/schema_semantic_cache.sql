@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS memoria.cache_semantica (
 CREATE INDEX IF NOT EXISTS idx_cache_emb ON memoria.cache_semantica USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS idx_cache_area ON memoria.cache_semantica (area_id, project_id);
 -- UNIQUE por prompt: evita duplicados bajo escritura concurrente y permite UPSERT.
+ALTER TABLE memoria.cache_semantica DROP CONSTRAINT IF EXISTS uq_cache_prompt;
 ALTER TABLE memoria.cache_semantica ADD CONSTRAINT uq_cache_prompt UNIQUE (area_id, project_id, prompt_hash);
 
 -- Función SECURITY DEFINER: lookup semántico con scope aplicado internamente.
@@ -63,6 +64,7 @@ $$;
 
 -- RLS: solo el dueño (función SECURITY DEFINER)
 ALTER TABLE memoria.cache_semantica ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS solo_dueño_cache ON memoria.cache_semantica;
 CREATE POLICY solo_dueño_cache ON memoria.cache_semantica USING (current_user = 'postgres');
 ALTER TABLE memoria.cache_semantica FORCE ROW LEVEL SECURITY;
 

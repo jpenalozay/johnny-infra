@@ -21,7 +21,7 @@
 ### Dominio: flujo de feature (FEAT)
 - **REQ-FEAT-01** — Al pedir una feature (Telegram/Johnny), se genera automáticamente requisito→arquitectura→diseño→tareas→código. Origen SOL-002. (Must) `approved`
 - **REQ-FEAT-02** — Trazabilidad total: ningún requisito `approved`/`satisfied` sin amarre a diseño/test. Origen SOL-002. (Must) `approved`
-- **REQ-FEAT-03** — Mapeo del origen de cada pedido (canal + texto literal). Origen SOL-003. (Must) `approved`
+- **REQ-FEAT-03** — Mapeo del origen de cada pedido (canal + texto literal). Origen SOL-003. (Must) `draft`
 
 ## Requisitos no funcionales
 - **REQ-NF-01** — Todo open source (licencias OSI), self-hosted, sin costo mensual recurrente; rechaza SaaS pago y licencias no-OSI (SSPL/BSL/RSAL).. (Must) `approved`

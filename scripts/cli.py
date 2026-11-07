@@ -105,7 +105,18 @@ def req_set(rid: str, nuevo: str) -> None:
     print(f"{rid}: {actual} -> {nuevo}")
 
 
+# Whitelist de tablas/columnas enlazables vía link() (evita SQL dinámico arbitrario).
+_LINK_TABLES = {
+    "requisito_diseno": {"componente"},
+    "requisito_test": {"test_ref"},
+}
+
+
 def link(rid: str, table: str, col: str, valor: str) -> None:
+    cols_ok = _LINK_TABLES.get(table)
+    if not cols_ok or col not in cols_ok:
+        print(f"tabla/columna no permitida: {table}.{col}", file=sys.stderr)
+        sys.exit(1)
     c = conn()
     cur = c.execute("SELECT id FROM requisitos WHERE id=?", (rid,)).fetchone()
     if not cur:

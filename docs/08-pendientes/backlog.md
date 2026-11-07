@@ -129,10 +129,9 @@ Pendientes de DISEÑO (requieren decisión de Johnny — no se tocan sin confirm
 - [ ] Pruebas débiles restantes: negativas vacías en `test_seguridad_ext` (sin fixture positivo local),
       tests de integración que usan estado global (`COUNT(*) > 0`), `TestReusoConexion` no simula reuso real.
 - [ ] **End-truncation del audit log** — el hash chain NO detecta borrado del final; anclar head externo (git/signature).
-- [ ] **`etl.load_documentos()` lee de `docs/` (proyección), no de la snapshot** — inconsistencia de fuente:
-      solicitudes/requisitos/ADRs leen de la snapshot, pero la prosa larga lee de docs/. Hoy es inocuo (archivos
-      idénticos), pero frágil: si alguien edita `docs/*/x.md` a mano, el ETL lo captura y docs/ deja de ser proyección pura.
-      Decisión pendiente: congelar prosa en snapshot (estricto ADR-0007) o construir un editor de bloques en state.db.
+- [x] **`etl.load_documentos()` lee de `docs/` (proyección), no de la snapshot** — RESUELTO: `load_documentos()`
+      ahora lee la prosa larga desde la **snapshot congelada** (`DOCS / rel`), no desde `docs/` proyectado.
+      Rompe la circularidad input=output (un rebuild ya no reabsorbe degradaciones de la proyección).
 
 ### 12. Hallazgos décimo hombre gpt-5.4 sobre memoria SOTA (2026-11-06)
 

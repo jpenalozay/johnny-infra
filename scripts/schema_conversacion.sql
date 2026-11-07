@@ -191,16 +191,35 @@ END;
 $$;
 
 -- Resolver el binding de un topic de Telegram → (project_id, area_id, enabled).
--- Devuelve 0 filas si no existe binding; el llamador decide fail-closed.
+-- Devuelve 0 filas si no existe binding o si el caller no-root no tiene ese scope en su rol.
 CREATE OR REPLACE FUNCTION memoria.resolve_topic_binding(
     p_chat_id   BIGINT,
     p_thread_id BIGINT
 )
 RETURNS TABLE(project_id TEXT, area_id TEXT, enabled BOOLEAN)
-LANGUAGE sql SECURITY DEFINER STABLE AS $$
-    SELECT project_id, area_id, enabled
-    FROM memoria.telegram_topic_bindings
-    WHERE chat_id = p_chat_id AND thread_id = p_thread_id;
+LANGUAGE plpgsql SECURITY DEFINER STABLE AS $$
+DECLARE
+    r memoria.identidades%ROWTYPE;
+BEGIN
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
+    IF NOT FOUND THEN
+        RETURN;  -- fail-closed: identidad no mapeada
+    END IF;
+    IF r.es_root THEN
+        RETURN QUERY
+            SELECT b.project_id, b.area_id, b.enabled
+            FROM memoria.telegram_topic_bindings b
+            WHERE b.chat_id = p_chat_id AND b.thread_id = p_thread_id;
+    ELSE
+        -- no-root: solo ve bindings de SU project + área (sin fuga de metadata cross-tenant)
+        RETURN QUERY
+            SELECT b.project_id, b.area_id, b.enabled
+            FROM memoria.telegram_topic_bindings b
+            WHERE b.chat_id = p_chat_id AND b.thread_id = p_thread_id
+              AND b.project_id = r.project_id
+              AND b.area_id = ANY(r.area_ids);
+    END IF;
+END;
 $$;
 
 -- Crear/actualizar el binding de un topic. SECURITY DEFINER: la identidad debe ser root o

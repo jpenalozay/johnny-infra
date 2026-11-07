@@ -143,6 +143,10 @@ ALTER TABLE memoria.aristas   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE memoria.chunks    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE memoria.identidades ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS solo_dueño_entidades ON memoria.entidades;
+DROP POLICY IF EXISTS solo_dueño_aristas   ON memoria.aristas;
+DROP POLICY IF EXISTS solo_dueño_chunks    ON memoria.chunks;
+DROP POLICY IF EXISTS solo_dueño_ids       ON memoria.identidades;
 CREATE POLICY solo_dueño_entidades ON memoria.entidades USING (current_user = 'postgres');
 CREATE POLICY solo_dueño_aristas   ON memoria.aristas   USING (current_user = 'postgres');
 CREATE POLICY solo_dueño_chunks    ON memoria.chunks    USING (current_user = 'postgres');
@@ -166,6 +170,7 @@ CREATE TABLE IF NOT EXISTS memoria.core_memory (
     UNIQUE (sub, bloque)
 );
 ALTER TABLE memoria.core_memory ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS solo_dueño_core ON memoria.core_memory;
 CREATE POLICY solo_dueño_core ON memoria.core_memory USING (current_user = 'postgres');
 ALTER TABLE memoria.core_memory FORCE ROW LEVEL SECURITY;
 
@@ -220,6 +225,15 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'conflicto_con % fuera del scope de este hecho', p_conflicto_con;
         END IF;
+    END IF;
+    -- cross-tenant: si ya existe una entidad con el mismo ref en OTRO project/área, falla cerrado
+    -- (evita overwrite por colisión global de ref entre tenants/áreas).
+    IF EXISTS (
+        SELECT 1 FROM memoria.entidades e
+        WHERE e.ref = p_ref
+          AND (e.project_id <> p_project_id OR NOT (p_area_id = ANY(e.area_ids)))
+    ) THEN
+        RAISE EXCEPTION 'ref % ya existe en otro project/área (cross-tenant)', p_ref;
     END IF;
     INSERT INTO memoria.entidades
         (ref, tipo, project_id, area_ids, estado, contenido, embedding, valid_at, conflicto_con)

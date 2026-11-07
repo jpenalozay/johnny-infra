@@ -163,6 +163,8 @@ def main() -> int:
         shutil.rmtree(tmp, ignore_errors=True)
         return 1
 
+    # nombres de ADRs generados (calculados ANTES del swap, cuando tmp aún los tiene)
+    adr_nuevos = {p.name for p in (tmp / "adr").glob("*.md")}
     # swap: mover tmp → outdir de forma atómica (os.replace por archivo, sin borrado previo)
     outdir.mkdir(parents=True, exist_ok=True)
     for p in tmp.rglob("*"):
@@ -172,6 +174,12 @@ def main() -> int:
         dest = outdir / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         os.replace(p, dest)
+    # limpiar ADRs OBSOLETOS solo en adr/ (que generate.py regenera por completo). NO se tocan
+    # directorios con archivos manuales (08-pendientes/backlog.md, 01-requisitos/trazabilidad.md,
+    # templates/) que generate.py no genera.
+    for p in (outdir / "adr").glob("*.md"):
+        if p.name not in adr_nuevos:
+            p.unlink()
     shutil.rmtree(tmp, ignore_errors=True)
 
     print(f"Generado en {outdir}/")

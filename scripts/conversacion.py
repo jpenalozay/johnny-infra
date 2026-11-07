@@ -214,7 +214,8 @@ def read(sub: str, thread_id: str, area: str | None, chat_id: int = 0,
                 break
             d.pop("mac", None)
             msgs.append(d)
-    except Exception:
+    except Exception as e:
+        print(f"[warn] valkey no disponible en read (fallthrough a Postgres): {e}", file=sys.stderr)
         msgs = []
 
     if msgs:
@@ -311,25 +312,29 @@ def _slug_area(nombre: str | None) -> str:
     return t[:40] or "tema"
 
 
-def _binding_raw(chat_id: int, thread_id: int):
-    """Fila cruda del binding (project_id, area_id, enabled) o None si no hay fila."""
-    with _conn("yony") as conn:
+def _binding_raw(chat_id: int, thread_id: int, sub: str = "yony"):
+    """Fila cruda del binding (project_id, area_id, enabled) o None si no hay fila.
+
+    El actor `sub` es explícito (no hardcodeado): el gateway de Telegram pasa 'yony' (root).
+    """
+    with _conn(sub) as conn:
         return conn.execute(
             "SELECT project_id, area_id, enabled FROM memoria.resolve_topic_binding(%s, %s)",
             (chat_id, thread_id),
         ).fetchone()
 
 
-def resolve_topic(chat_id: int, thread_id: int):
+def resolve_topic(chat_id: int, thread_id: int, sub: str = "yony"):
     """Devuelve (project_id, area_id) del binding, o None si no hay binding o está deshabilitado
     (fail-closed: NUNCA cae a un área global por defecto)."""
-    r = _binding_raw(chat_id, thread_id)
+    r = _binding_raw(chat_id, thread_id, sub)
     if not r or not r[2]:  # sin fila o enabled=false → fail-closed
         return None
     return r[0], r[1]
 
 
-def ensure_topic_binding(chat_id: int, thread_id: int, topic_name: str | None = None):
+def ensure_topic_binding(chat_id: int, thread_id: int, topic_name: str | None = None,
+                         sub: str = "yony"):
     """Auto-binding determinista, atómico y auditable (ADR-0016).
 
     - Si el topic ya está bindeado y habilitado → devuelve su (project_id, area_id).
@@ -338,19 +343,19 @@ def ensure_topic_binding(chat_id: int, thread_id: int, topic_name: str | None = 
       primer write gana el area_id y todos los concurrentes convergen al mismo (sin bifurcación).
       area_id = tg-<chat_id>-<thread_id> (único por topic: sin colisiones de slug).
     """
-    r = _binding_raw(chat_id, thread_id)
+    r = _binding_raw(chat_id, thread_id, sub)
     if r is not None:
         if not r[2]:
             raise RuntimeError(f"topic {thread_id} (chat {chat_id}) deshabilitado (fail-closed)")
         return r[0], r[1]
     area_id = f"tg-{chat_id}-{thread_id}"
     project_id = TELEGRAM_PROJECT
-    with _conn("yony") as conn:
+    with _conn(sub) as conn:
         conn.execute(
             "SELECT memoria.bind_topic_if_absent(%s, %s, %s, %s, %s)",
             (chat_id, thread_id, topic_name, project_id, area_id),
         )
-    r2 = _binding_raw(chat_id, thread_id)
+    r2 = _binding_raw(chat_id, thread_id, sub)
     if r2 is None or not r2[2]:
         raise RuntimeError(f"no se pudo bindear topic {thread_id} (fail-closed)")
     print(f"[ok] auto-binding: topic {thread_id} (chat {chat_id}) -> proyecto '{r2[0]}', área '{r2[1]}'")
@@ -358,10 +363,10 @@ def ensure_topic_binding(chat_id: int, thread_id: int, topic_name: str | None = 
 
 
 def add_telegram(chat_id: int, thread_id: int, contenido: str, rol: str = "user",
-                 topic_name: str | None = None) -> None:
+                 topic_name: str | None = None, sub: str = "yony") -> None:
     """Entrada de un mensaje de Telegram (grupo+tema): auto-bindea el topic y escribe aislado."""
-    proj, area = ensure_topic_binding(chat_id, thread_id, topic_name)
-    add(contenido, "yony", str(thread_id), area, "telegram", rol, chat_id=chat_id, project_id=proj)
+    proj, area = ensure_topic_binding(chat_id, thread_id, topic_name, sub)
+    add(contenido, sub, str(thread_id), area, "telegram", rol, chat_id=chat_id, project_id=proj)
 
 
 def stats() -> None:
@@ -400,12 +405,12 @@ def main() -> int:
     elif args.cmd == "read":
         read(args.sub, args.thread, args.area, chat_id=args.chat, project_id=args.project)
     elif args.cmd == "add-telegram":
-        add_telegram(args.chat, args.thread, args.contenido, args.rol, args.name)
+        add_telegram(args.chat, args.thread, args.contenido, args.rol, args.name, args.sub)
     elif args.cmd == "resolve-topic":
-        r = resolve_topic(args.chat, args.thread)
+        r = resolve_topic(args.chat, args.thread, args.sub)
         print(r if r is not None else "SIN binding (fail-closed)")
     elif args.cmd == "bind-topic":
-        ensure_topic_binding(args.chat, args.thread, args.name)
+        ensure_topic_binding(args.chat, args.thread, args.name, args.sub)
     elif args.cmd == "stats":
         stats()
     return 0

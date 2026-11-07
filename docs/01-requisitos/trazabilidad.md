@@ -4,7 +4,7 @@
 |---|---|---|---|---|---|
 | REQ-FEAT-01 | SOL-002 | - | approved | 03-diseno/diseno.md | - |
 | REQ-FEAT-02 | SOL-002 | - | approved | 03-diseno/diseno.md | - |
-| REQ-FEAT-03 | SOL-003 | - | approved | - | - |
+| REQ-FEAT-03 | SOL-003 | - | draft | - | - |
 | REQ-GOV-01 | SOL-003 | - | satisfied | - | - |
 | REQ-GOV-02 | SOL-003 | - | satisfied | - | - |
 | REQ-GOV-03 | SOL-003 | - | approved | - | - |
