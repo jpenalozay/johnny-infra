@@ -18,8 +18,10 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 import psycopg
@@ -38,6 +40,9 @@ HOST, PORT, DBNAME = "127.0.0.1", "5432", "irene"
 
 CONTROL_FILE = Path(__file__).resolve().parent / "control_access.json"
 ROLE_PW_FILE = Path(__file__).resolve().parent / "role_passwords.json"
+
+# Proyecto por defecto para topics de Telegram auto-bindeados (ADR-0016).
+TELEGRAM_PROJECT = "telegram"
 
 _model = None
 
@@ -93,8 +98,9 @@ def _valkey():
     return redis.Redis.from_url(VALKEY_URL, password=pw, decode_responses=True)
 
 
-def _vkey(project_id: str, area_id: str, thread_id: str) -> str:
-    return f"conv:{project_id}:{area_id}:{thread_id}"
+def _vkey(chat_id, project_id: str, area_id: str, thread_id: str) -> str:
+    """Clave Valkey namespaced por chat: dos grupos con el mismo thread_id no colisionan."""
+    return f"conv:{chat_id}:{project_id}:{area_id}:{thread_id}"
 
 
 def _mac_secret() -> bytes:
@@ -130,10 +136,12 @@ def init() -> None:
         conn.execute(SCHEMA_SQL.read_text())
         for sub in _load_control()["personas"]:
             role = _db_role(sub)
-            conn.execute("GRANT EXECUTE ON FUNCTION memoria.leer_conversacion(text, int) TO " + role)
-            conn.execute("GRANT EXECUTE ON FUNCTION memoria.add_mensaje(text, text, text, text, text, text, vector) TO " + role)
-            conn.execute("GRANT EXECUTE ON FUNCTION memoria.set_resumen(text, text, timestamptz, text, text) TO " + role)
-        print("[ok] schema conversación + leer_conversacion/add_mensaje (session_user) aplicados")
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.leer_conversacion(bigint, text, text, text, int) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.add_mensaje(bigint, text, text, text, text, text, text, vector) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.set_resumen(bigint, text, text, timestamptz, text, text) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.resolve_topic_binding(bigint, bigint) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.bind_topic(bigint, bigint, text, text, text) TO " + role)
+        print("[ok] schema conversación + leer_conversacion/add_mensaje/set_resumen + bindings (session_user) aplicados")
 
 
 def _get_area(sub: str, area: str | None) -> str:
@@ -152,22 +160,30 @@ def _get_area(sub: str, area: str | None) -> str:
     return area
 
 
-def add(contenido: str, sub: str, thread_id: str, area: str | None, canal: str, rol: str = "user") -> None:
+def _resolve_proj(sub: str, project_id: str | None) -> str:
+    """project_id explícito gana; si no, se deriva del scope de la identidad (ADR-0016)."""
+    if project_id is not None:
+        return project_id
+    projs = _permitidos(sub)["projects"]
+    return projs[0] if projs and projs[0] != "*" else "johnny-engineering"
+
+
+def add(contenido: str, sub: str, thread_id: str, area: str | None, canal: str,
+        rol: str = "user", chat_id: int = 0, project_id: str | None = None) -> None:
     area_id = _get_area(sub, area)
-    proj = _permitidos(sub)["projects"]
-    proj = proj[0] if proj and proj[0] != "*" else "johnny-engineering"
+    proj = _resolve_proj(sub, project_id)
     emb = list(_get_model().embed([contenido]))[0].tolist()
 
     # escritura SECURITY DEFINER con validación de scope (session_user); no usa admin
     with _conn(sub) as conn:
         conn.execute(
-            "SELECT memoria.add_mensaje(%s, %s, %s, %s, %s, %s, %s::vector)",
-            (area_id, proj, thread_id, canal, rol, contenido, emb),
+            "SELECT memoria.add_mensaje(%s, %s, %s, %s, %s, %s, %s, %s::vector)",
+            (chat_id, area_id, proj, thread_id, canal, rol, contenido, emb),
         )
 
     try:
         v = _valkey()
-        key = _vkey(proj, area_id, thread_id)
+        key = _vkey(chat_id, proj, area_id, thread_id)
         ts = str(time.time())
         v.rpush(key, json.dumps({"rol": rol, "contenido": contenido, "ts": ts,
                                  "mac": _signar(rol, contenido, ts)}))
@@ -176,18 +192,18 @@ def add(contenido: str, sub: str, thread_id: str, area: str | None, canal: str, 
     except Exception as e:
         print(f"[warn] valkey no disponible (mensaje seguro en Postgres): {e}")
 
-    print(f"[ok] mensaje añadido a conversación {thread_id} (área {area_id})")
+    print(f"[ok] mensaje añadido a conversación {thread_id} (chat {chat_id}, área {area_id})")
 
 
-def read(sub: str, thread_id: str, area: str | None) -> None:
+def read(sub: str, thread_id: str, area: str | None, chat_id: int = 0,
+         project_id: str | None = None) -> None:
     area_id = _get_area(sub, area)  # valida scope antes de tocar Valkey
-    proj = _permitidos(sub)["projects"]
-    proj = proj[0] if proj and proj[0] != "*" else "johnny-engineering"
+    proj = _resolve_proj(sub, project_id)
 
     msgs = []
     try:
         v = _valkey()
-        raw = v.lrange(_vkey(proj, area_id, thread_id), 0, -1)
+        raw = v.lrange(_vkey(chat_id, proj, area_id, thread_id), 0, -1)
         for m in raw:
             d = json.loads(m)
             if not _validar_entrada(d):
@@ -205,8 +221,8 @@ def read(sub: str, thread_id: str, area: str | None) -> None:
     else:
         with _conn(sub) as conn:
             res = conn.execute(
-                "SELECT rol, contenido, ts, canal, area_id FROM memoria.leer_conversacion(%s, 50)",
-                (thread_id,),
+                "SELECT rol, contenido, ts, canal, area_id FROM memoria.leer_conversacion(%s, %s, %s, %s, 50)",
+                (chat_id, proj, area_id, thread_id),
             ).fetchall()
         msgs = [{"rol": r[0], "contenido": r[1], "ts": str(r[2])} for r in res]
         print(f"conversación {thread_id} desde POSTGRES (fallthrough): {len(msgs)} mensajes")
@@ -223,7 +239,7 @@ def _resumen_llm(texto: str) -> str:
 
 
 def consolidar(sub: str, thread_id: str, area: str | None, max_recientes: int = 20,
-               resumidor=None) -> str | None:
+               resumidor=None, chat_id: int = 0, project_id: str | None = None) -> str | None:
     """Consolidación (SOTA Letta/Redis 'FIFO + recursive summary'): resume mensajes viejos.
 
     Devuelve el resumen, o None si no hay nada que consolidar. El resumidor es inyectable
@@ -233,11 +249,11 @@ def consolidar(sub: str, thread_id: str, area: str | None, max_recientes: int = 
     a set_resumen; un mensaje nuevo llegado durante el resumen (ts > cutoff) NO se marca.
     """
     area_id = _get_area(sub, area)
-    proj = _permitidos(sub)["projects"]
-    proj = proj[0] if proj and proj[0] != "*" else "johnny-engineering"
+    proj = _resolve_proj(sub, project_id)
     with _conn(sub) as conn:
         res = conn.execute(
-            "SELECT rol, contenido, ts FROM memoria.leer_conversacion(%s, 1000)", (thread_id,)
+            "SELECT rol, contenido, ts FROM memoria.leer_conversacion(%s, %s, %s, %s, 1000)",
+            (chat_id, proj, area_id, thread_id),
         ).fetchall()
     msgs = [{"rol": r[0], "contenido": r[1], "ts": r[2]} for r in res]
     if len(msgs) <= max_recientes:
@@ -248,24 +264,25 @@ def consolidar(sub: str, thread_id: str, area: str | None, max_recientes: int = 
     texto = "\n".join(f"[{m['rol']}] {m['contenido']}" for m in viejos)
     resumen = resumidor(texto) if resumidor else _resumen_llm(texto)
     with _conn(sub) as conn:
-        conn.execute("SELECT memoria.set_resumen(%s, %s, %s, %s, %s)",
-                     (thread_id, resumen, hasta_ts, proj, area_id))
+        conn.execute("SELECT memoria.set_resumen(%s, %s, %s, %s, %s, %s)",
+                     (chat_id, thread_id, resumen, hasta_ts, proj, area_id))
     print(f"[ok] {len(viejos)} mensajes consolidados en resumen")
     return resumen
 
 
-def extraer_hechos(sub: str, thread_id: str, area: str | None, extractor=None) -> list:
+def extraer_hechos(sub: str, thread_id: str, area: str | None, extractor=None,
+                   chat_id: int = 0, project_id: str | None = None) -> list:
     """Extracción automática sesión→hechos durables (SOTA Redis Agent Memory).
 
     El extractor devuelve una lista de {ref, contenido, tipo?}; inyectable para tests.
     """
     import memoria as memoria_mod
     area_id = _get_area(sub, area)
-    proj = _permitidos(sub)["projects"]
-    proj = proj[0] if proj and proj[0] != "*" else "johnny-engineering"
+    proj = _resolve_proj(sub, project_id)
     with _conn(sub) as conn:
         res = conn.execute(
-            "SELECT rol, contenido FROM memoria.leer_conversacion(%s, 1000)", (thread_id,)
+            "SELECT rol, contenido FROM memoria.leer_conversacion(%s, %s, %s, %s, 1000)",
+            (chat_id, proj, area_id, thread_id),
         ).fetchall()
     texto = "\n".join(f"[{r[0]}] {r[1]}" for r in res)
     hechos = extractor(texto) if extractor else []
@@ -280,20 +297,77 @@ def extraer_hechos(sub: str, thread_id: str, area: str | None, extractor=None) -
     return hechos
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Bindings de topics de Telegram (ADR-0016).
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _slug_area(nombre: str | None) -> str:
+    """Normaliza el nombre de un tema a un area_id estable y seguro (ascii, minúsculas, guiones)."""
+    t = unicodedata.normalize("NFKD", nombre or "")
+    t = "".join(ch for ch in t if not unicodedata.combining(ch))
+    t = t.lower().strip()
+    t = re.sub(r"[^a-z0-9]+", "-", t).strip("-")
+    return t[:40] or "tema"
+
+
+def resolve_topic(chat_id: int, thread_id: int):
+    """Devuelve (project_id, area_id) del binding, o None si no hay binding o está deshabilitado
+    (fail-closed: NUNCA cae a un área global por defecto)."""
+    with _conn("yony") as conn:
+        r = conn.execute(
+            "SELECT project_id, area_id, enabled FROM memoria.resolve_topic_binding(%s, %s)",
+            (chat_id, thread_id),
+        ).fetchone()
+    if not r or not r[2]:  # sin fila o enabled=false → fail-closed
+        return None
+    return r[0], r[1]
+
+
+def ensure_topic_binding(chat_id: int, thread_id: int, topic_name: str | None = None):
+    """Auto-binding determinista y auditable (ADR-0016).
+
+    Si el topic ya está bindeado, devuelve su (project_id, area_id). Si no, lo crea
+    automáticamente con area_id = slug(topic_name) (o `tema-<thread_id>` si no hay nombre) bajo
+    el proyecto TELEGRAM_PROJECT. Así cada tema nuevo queda aislado sin intervención manual, y
+    jamás cae a un área global. Fail-closed solo si el binding existe pero está deshabilitado.
+    """
+    existing = resolve_topic(chat_id, thread_id)
+    if existing is not None:
+        return existing
+    area_id = _slug_area(topic_name) if topic_name else f"tema-{thread_id}"
+    project_id = TELEGRAM_PROJECT
+    with _conn("yony") as conn:
+        conn.execute(
+            "SELECT memoria.bind_topic(%s, %s, %s, %s, %s)",
+            (chat_id, thread_id, topic_name, project_id, area_id),
+        )
+    print(f"[ok] auto-binding: topic {thread_id} (chat {chat_id}) -> proyecto '{project_id}', área '{area_id}'")
+    return project_id, area_id
+
+
+def add_telegram(chat_id: int, thread_id: int, contenido: str, rol: str = "user",
+                 topic_name: str | None = None) -> None:
+    """Entrada de un mensaje de Telegram (grupo+tema): auto-bindea el topic y escribe aislado."""
+    proj, area = ensure_topic_binding(chat_id, thread_id, topic_name)
+    add(contenido, "yony", str(thread_id), area, "telegram", rol, chat_id=chat_id, project_id=proj)
+
+
 def stats() -> None:
     with psycopg.connect(ADMIN_CONN, autocommit=True) as conn:
         n_conv = conn.execute("SELECT COUNT(*) FROM memoria.conversaciones").fetchone()[0]
         n_msg = conn.execute("SELECT COUNT(*) FROM memoria.mensajes").fetchone()[0]
+        n_bind = conn.execute("SELECT COUNT(*) FROM memoria.telegram_topic_bindings").fetchone()[0]
     try:
         vk = _valkey().dbsize()
     except Exception:
         vk = "valkey no disponible"
-    print(f"conversaciones: {n_conv} convs, {n_msg} mensajes (Postgres) | valkey keys: {vk}")
+    print(f"conversaciones: {n_conv} convs, {n_msg} mensajes | bindings: {n_bind} | valkey keys: {vk}")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["init", "add", "read", "stats"])
+    ap.add_argument("cmd", choices=["init", "add", "read", "stats",
+                                    "add-telegram", "resolve-topic", "bind-topic"])
     ap.add_argument("contenido", nargs="?", default="")
     ap.add_argument("--sub", default="yony")
     ap.add_argument("--thread", default="default")
@@ -301,14 +375,25 @@ def main() -> int:
     ap.add_argument("--canal", default="telegram")
     ap.add_argument("--rol", default="user")
     ap.add_argument("--admin", action="store_true")
+    ap.add_argument("--chat", type=int, default=0)
+    ap.add_argument("--name", type=str, default=None)
+    ap.add_argument("--project", type=str, default=None)
     args = ap.parse_args()
 
     if args.cmd == "init":
         init()
     elif args.cmd == "add":
-        add(args.contenido, args.sub, args.thread, args.area, args.canal, args.rol)
+        add(args.contenido, args.sub, args.thread, args.area, args.canal, args.rol,
+            chat_id=args.chat, project_id=args.project)
     elif args.cmd == "read":
-        read(args.sub, args.thread, args.area)
+        read(args.sub, args.thread, args.area, chat_id=args.chat, project_id=args.project)
+    elif args.cmd == "add-telegram":
+        add_telegram(args.chat, args.thread, args.contenido, args.rol, args.name)
+    elif args.cmd == "resolve-topic":
+        r = resolve_topic(args.chat, args.thread)
+        print(r if r is not None else "SIN binding (fail-closed)")
+    elif args.cmd == "bind-topic":
+        ensure_topic_binding(args.chat, args.thread, args.name)
     elif args.cmd == "stats":
         stats()
     return 0

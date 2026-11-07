@@ -34,19 +34,22 @@ class TestCrossProjectNoColision(unittest.TestCase):
     def test_dos_proyectos_mismo_area_thread_no_se_mezclan(self):
         tid = "t-xproj-reg"
         with _root_conn() as c:
-            # root (es_root) puede escribir a cualquier proyecto (skip de scope)
-            c.execute("SELECT memoria.add_mensaje('general','johnny-engineering',%s,'cli','user','msg-A',%s::vector)",
+            # root (es_root) puede escribir a cualquier proyecto (skip de scope); chat_id=0 = local
+            c.execute("SELECT memoria.add_mensaje(0, 'general','johnny-engineering',%s,'cli','user','msg-A',%s::vector)",
                       (tid, VEC))
-            c.execute("SELECT memoria.add_mensaje('general','otro-proyecto',%s,'cli','user','msg-B',%s::vector)",
+            c.execute("SELECT memoria.add_mensaje(0, 'general','otro-proyecto',%s,'cli','user','msg-B',%s::vector)",
                       (tid, VEC))
         with psycopg.connect(ADMIN, autocommit=True) as c:
             n = c.execute("SELECT COUNT(*) FROM memoria.conversaciones WHERE thread_id=%s", (tid,)).fetchone()[0]
         self.assertEqual(n, 2, "dos proyectos con el mismo area+thread deben crear 2 conversaciones")
 
-    def test_valkey_clave_incluye_proyecto(self):
-        self.assertEqual(conversacion._vkey("p1", "a1", "t1"), "conv:p1:a1:t1")
-        self.assertNotEqual(conversacion._vkey("p1", "a1", "t1"),
-                            conversacion._vkey("p2", "a1", "t1"))
+    def test_valkey_clave_incluye_proyecto_y_chat(self):
+        self.assertEqual(conversacion._vkey(0, "p1", "a1", "t1"), "conv:0:p1:a1:t1")
+        self.assertNotEqual(conversacion._vkey(0, "p1", "a1", "t1"),
+                            conversacion._vkey(0, "p2", "a1", "t1"))
+        # dos chats con el mismo (project, area, thread) NO deben colisionar (ADR-0016)
+        self.assertNotEqual(conversacion._vkey(-1001, "p1", "a1", "t1"),
+                            conversacion._vkey(-1002, "p1", "a1", "t1"))
 
 
 class TestCacheDedupe(unittest.TestCase):
