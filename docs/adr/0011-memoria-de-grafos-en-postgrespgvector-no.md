@@ -40,3 +40,10 @@ estado del arte 2026 sobre control de acceso en grafos.
 
 - Extiende ADR-0010 (aislamiento + identidad). Estado del arte 2026: AuthZEN (OpenID), ReBAC
   (Zanzibar/OpenFGA), KBAC (Neo4j); híbrido vectorial+grafo como estándar.
+
+## Nota de reconciliación (ADR-0012)
+
+El **PDP externo** y el **`memoria-gateway`** descritos en los puntos 3 y 4 fueron **eliminados** en
+ADR-0012: la autorización pasó a ser `session_user` + RLS FORCE + funciones SECURITY DEFINER dentro
+de Postgres, sin servicio intermedio ni `pdp.py`. Sigue vigente: "no motor de grafo dedicado" y
+"grafo modelado en Postgres+pgvector".

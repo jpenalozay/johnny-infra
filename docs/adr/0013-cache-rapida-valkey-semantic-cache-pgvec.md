@@ -56,3 +56,9 @@ a multi-usuario → namespacing por tenant + proxy.
 
 - Extiende ADR-0012 (memoria Postgres) y ADR-0010 (PDP/identidad).
 - SOTA 2026: Valkey BSD default; GPTCache maintenance-mode; prompt-cache server-side del proveedor.
+
+## Nota de reconciliación (ADR-0012)
+
+El **PDP** citado como "único árbitro de acceso" fue **reemplazado** en ADR-0012 por la autorización
+`session_user` + RLS FORCE + funciones SECURITY DEFINER dentro de Postgres (no hay `pdp.py` ni
+`memoria-gateway`). El aislamiento por área/rol que este ADR exige se implementa con ese mecanismo.

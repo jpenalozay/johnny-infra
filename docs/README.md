@@ -2,7 +2,7 @@
 
 > Repositorio único de documentación de ingeniería para el stack agéntico **Johnny**.
 > Estructura basada en **ISO/IEC/IEEE 42010** (descripción de arquitectura), **IEEE 12207** (ciclo de vida software), **TOGAF ADM** (Requirements Management, como inspiración) y **docs-as-code** (Markdown en git).
-> Todo es **Markdown plano versionado**. Motor de publicación: **Starlight** (`ADR-0002`). Portal PM: `ADR-0003`.
+> Todo es **Markdown plano versionado**. Motor de publicación decidido: **Starlight** (`ADR-0002`); hoy se sirve con **MkDocs Material** como interim (migración pendiente en el backlog). Portal PM: `ADR-0003`.
 
 ---
 
@@ -60,10 +60,23 @@ docs/
 
 | ID | Tema | Estado |
 |---|---|---|
-| ADR-0000 | Registrar decisiones con MADR + adr-tools | accepted |
-| ADR-0001 | Stack agéntico self-hosted (consolidado) | accepted |
+| ADR-0000 | Registrar decisiones con MADR | accepted |
+| ADR-0001 | Stack agéntico self-hosted | accepted |
 | ADR-0002 | Motor de documentación (Starlight) | accepted |
 | ADR-0003 | Portal PM (OpenProject vs Plane) | proposed |
+| ADR-0004 | Método Spec-Driven + trazabilidad | accepted |
+| ADR-0005 | Trazabilidad y auditoría en SQLite | accepted |
+| ADR-0006 | Agente de documentación + alertas | accepted |
+| ADR-0007 | BD como fuente de verdad (living-doc) | accepted |
+| ADR-0008 | Qdrant local (memoria transversal) | superseded por ADR-0012 |
+| ADR-0009 | Particionado y acceso (Qdrant) | superseded por ADR-0012 |
+| ADR-0010 | Aislamiento real + identidad federada | accepted |
+| ADR-0011 | Grafo en Postgres+pgvector | accepted |
+| ADR-0012 | Consolidar memoria en Postgres+pgvector | accepted |
+| ADR-0013 | Caché Valkey + semantic cache | accepted |
+| ADR-0014 | Historial conversación cache-aside | accepted |
+| ADR-0015 | Memoria inteligente (temporalidad, etc.) | accepted |
+| ADR-0016 | Telegram multi-tema (aislamiento por chat) | accepted |
 
 ---
 
