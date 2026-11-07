@@ -15,6 +15,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -39,8 +40,9 @@ CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
 
 
 def _conn() -> sqlite3.Connection:
-    c = sqlite3.connect(DB)
+    c = sqlite3.connect(DB, timeout=15.0)  # segundos de espera por lock (evita 'database is locked')
     c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA busy_timeout=5000")  # ms de espera por lock, además del timeout de conexión
     c.execute("PRAGMA foreign_keys=ON")
     c.executescript(SCHEMA)
     return c
@@ -55,22 +57,40 @@ def _hash(prev_hash, ts, actor, action, entity_type, entity_id, detail) -> str:
 
 
 def append(actor: str, action: str, entity_type: str, entity_id: str, detail: str = "") -> int:
-    """Escribe un evento inmutable y devuelve su id."""
-    c = _conn()
-    c.execute("BEGIN IMMEDIATE")  # cierra el TOCTOU: leer hash e insertar en una sola transacción
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    last = c.execute("SELECT hash FROM events ORDER BY id DESC LIMIT 1").fetchone()
-    prev = last[0] if last else None
-    h = _hash(prev, ts, actor, action, entity_type, entity_id, detail)
-    c.execute(
-        "INSERT INTO events(ts,actor,action,entity_type,entity_id,detail,prev_hash,hash) "
-        "VALUES(?,?,?,?,?,?,?,?)",
-        (ts, actor, action, entity_type, entity_id, detail, prev, h),
-    )
-    c.commit()
-    eid = c.execute("SELECT last_insert_rowid()").fetchone()[0]
-    c.close()
-    return eid
+    """Escribe un evento inmutable y devuelve su id.
+
+    Reintenta ante contención de lock (concurrente): con busy_timeout + backoff, la escritura
+    append-only no debe caerse por 'database is locked'.
+    """
+    last_err: Exception | None = None
+    for attempt in range(5):
+        c = None
+        try:
+            c = _conn()
+            # cierra el TOCTOU: leer hash e insertar en una sola transacción
+            c.execute("BEGIN IMMEDIATE")
+            ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            last = c.execute("SELECT hash FROM events ORDER BY id DESC LIMIT 1").fetchone()
+            prev = last[0] if last else None
+            h = _hash(prev, ts, actor, action, entity_type, entity_id, detail)
+            c.execute(
+                "INSERT INTO events(ts,actor,action,entity_type,entity_id,detail,prev_hash,hash) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (ts, actor, action, entity_type, entity_id, detail, prev, h),
+            )
+            c.commit()
+            eid = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+            c.close()
+            return eid
+        except sqlite3.OperationalError as e:
+            last_err = e
+            if c is not None:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+            time.sleep(0.1 * (attempt + 1))  # backoff
+    raise last_err if last_err else sqlite3.OperationalError("append falló")
 
 
 def verify() -> tuple[bool, str]:

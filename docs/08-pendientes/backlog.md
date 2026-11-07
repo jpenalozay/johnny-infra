@@ -23,7 +23,7 @@
 
 ### 2. Tests (cobertura)
 
-- [x] Tests de `generate.py` y `etl.py` — `test_docs_pipeline.py` (10 tests: ETL 16 ADRs, NF sin truncar, round-trip, mapeo, trace_db).
+- [x] Tests de `generate.py` y `etl.py` — `test_docs_pipeline.py` (10 tests: ETL 17 ADRs, NF sin truncar, round-trip, mapeo, trace_db).
 - [x] Tests de `cli.py` — `test_cli_ext.py` (19 tests: transiciones, invariantes, links).
 - [x] Tests de `trace_db.py` contra BD de prueba — en `test_docs_pipeline.py`.
 - [x] Tests de integridad del event log (hash chain, tamper, TOCTOU) — `test_audit_ext.py` (16).
@@ -42,14 +42,14 @@
       password, falla crítica detectada por décimo hombre). Aceptado por el usuario "por ahora"
       (está trabajando); corregir luego con `scram-sha-256` + rotar `POSTGRES_PASSWORD=root` y
       `memoria_app=memoria_app`.
-- [ ] **Parametrizar/whitelistear `table`/`col` en `cli.link`** — el f-string con
-      `INSERT OR REPLACE` es puerta a inyección si un caller pasa input no validado.
+- [x] **Parametrizar/whitelistear `table`/`col` en `cli.link`** — RESUELTO: whitelist `_LINK_TABLES`
+      en `cli.py` (solo `requisito_diseno.componente` y `requisito_test.test_ref`); rechaza el resto.
 - [ ] **Mover chat ID de Telegram a variable de entorno** (hoy hardcodeado en `notify.py`),
       filtro PII del operador en git.
 - [ ] Docs: revisar `texto_literal`/historico del operador en git (PII).
 - [ ] **Rate-limiting** en `/v1/search` del gateway (evita amplificar explotación).
 - [ ] **Logs de auditoría por `sub`** en el gateway (quién/qué área/qué query).
-- [ ] **`control_access.json` a modo 600** (hoy 664, expone mapa de identidades/roles).
+- [x] **`control_access.json` a modo 600** — RESUELTO: `role_passwords.json` y `control_access.json` en 600.
 - [ ] **Systemd unit / compose service para el gateway** (inyectar `GATEWAY_JWT_SECRET` por
       EnvironmentFile; hoy se arranca a mano, sin forma canónica de producción).
 
@@ -123,8 +123,8 @@ Pendientes de DISEÑO (requieren decisión de Johnny — no se tocan sin confirm
 - [ ] **`pg_hba` trust dentro del contenedor** — `docker exec ... psql -U memoria_yony` entra SIN password
       (colapsa el modelo de credencial única por rol); fuera del host SCRAM sí protege. Reforzar `local`/loopback.
       (Este es el único pendiente de seguridad que Johnny pidió dejar "por ahora".)
-- [ ] **`scripts/pdp.py` NO existe** — ADR-0011/0013 lo citan como árbitro; el enforcement real es
-      SECURITY DEFINER + `session_user` + `control_access.json`. Reconciliar ADRs con la implementación real.
+- [x] **`scripts/pdp.py` NO existe** — RESUELTO: ADR-0011/0013 reconciliados con nota (el PDP/gateway
+      fueron eliminados en ADR-0012; enforcement real = SECURITY DEFINER + `session_user`).
 - [x] **ADR-0013 working-memory TTL** — RESUELTO: TTL configurable vía `WORKING_TTL` (default 24h).
 - [ ] Pruebas débiles restantes: negativas vacías en `test_seguridad_ext` (sin fixture positivo local),
       tests de integración que usan estado global (`COUNT(*) > 0`), `TestReusoConexion` no simula reuso real.
