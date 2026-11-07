@@ -141,6 +141,7 @@ def init() -> None:
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.set_resumen(bigint, text, text, timestamptz, text, text) TO " + role)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.resolve_topic_binding(bigint, bigint) TO " + role)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.bind_topic(bigint, bigint, text, text, text) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.bind_topic_if_absent(bigint, bigint, text, text, text) TO " + role)
         print("[ok] schema conversación + leer_conversacion/add_mensaje/set_resumen + bindings (session_user) aplicados")
 
 
@@ -310,39 +311,50 @@ def _slug_area(nombre: str | None) -> str:
     return t[:40] or "tema"
 
 
-def resolve_topic(chat_id: int, thread_id: int):
-    """Devuelve (project_id, area_id) del binding, o None si no hay binding o está deshabilitado
-    (fail-closed: NUNCA cae a un área global por defecto)."""
+def _binding_raw(chat_id: int, thread_id: int):
+    """Fila cruda del binding (project_id, area_id, enabled) o None si no hay fila."""
     with _conn("yony") as conn:
-        r = conn.execute(
+        return conn.execute(
             "SELECT project_id, area_id, enabled FROM memoria.resolve_topic_binding(%s, %s)",
             (chat_id, thread_id),
         ).fetchone()
+
+
+def resolve_topic(chat_id: int, thread_id: int):
+    """Devuelve (project_id, area_id) del binding, o None si no hay binding o está deshabilitado
+    (fail-closed: NUNCA cae a un área global por defecto)."""
+    r = _binding_raw(chat_id, thread_id)
     if not r or not r[2]:  # sin fila o enabled=false → fail-closed
         return None
     return r[0], r[1]
 
 
 def ensure_topic_binding(chat_id: int, thread_id: int, topic_name: str | None = None):
-    """Auto-binding determinista y auditable (ADR-0016).
+    """Auto-binding determinista, atómico y auditable (ADR-0016).
 
-    Si el topic ya está bindeado, devuelve su (project_id, area_id). Si no, lo crea
-    automáticamente con area_id = slug(topic_name) (o `tema-<thread_id>` si no hay nombre) bajo
-    el proyecto TELEGRAM_PROJECT. Así cada tema nuevo queda aislado sin intervención manual, y
-    jamás cae a un área global. Fail-closed solo si el binding existe pero está deshabilitado.
+    - Si el topic ya está bindeado y habilitado → devuelve su (project_id, area_id).
+    - Si está bindeado pero DESHABILITADO → raise (fail-closed real: no persiste).
+    - Si no existe → auto-binding atómico (INSERT ... ON CONFLICT DO NOTHING + re-lectura): el
+      primer write gana el area_id y todos los concurrentes convergen al mismo (sin bifurcación).
+      area_id = tg-<chat_id>-<thread_id> (único por topic: sin colisiones de slug).
     """
-    existing = resolve_topic(chat_id, thread_id)
-    if existing is not None:
-        return existing
-    area_id = _slug_area(topic_name) if topic_name else f"tema-{thread_id}"
+    r = _binding_raw(chat_id, thread_id)
+    if r is not None:
+        if not r[2]:
+            raise RuntimeError(f"topic {thread_id} (chat {chat_id}) deshabilitado (fail-closed)")
+        return r[0], r[1]
+    area_id = f"tg-{chat_id}-{thread_id}"
     project_id = TELEGRAM_PROJECT
     with _conn("yony") as conn:
         conn.execute(
-            "SELECT memoria.bind_topic(%s, %s, %s, %s, %s)",
+            "SELECT memoria.bind_topic_if_absent(%s, %s, %s, %s, %s)",
             (chat_id, thread_id, topic_name, project_id, area_id),
         )
-    print(f"[ok] auto-binding: topic {thread_id} (chat {chat_id}) -> proyecto '{project_id}', área '{area_id}'")
-    return project_id, area_id
+    r2 = _binding_raw(chat_id, thread_id)
+    if r2 is None or not r2[2]:
+        raise RuntimeError(f"no se pudo bindear topic {thread_id} (fail-closed)")
+    print(f"[ok] auto-binding: topic {thread_id} (chat {chat_id}) -> proyecto '{r2[0]}', área '{r2[1]}'")
+    return r2[0], r2[1]
 
 
 def add_telegram(chat_id: int, thread_id: int, contenido: str, rol: str = "user",

@@ -59,13 +59,13 @@ class DocsBase(unittest.TestCase):
 
 
 class TestETLAdrs(DocsBase):
-    def test_carga_16_adrs(self):
+    def test_carga_17_adrs(self):
         c = etl.conn()
         etl.load_schema(c)
         n = etl.load_adrs(c)
         c.commit()
         c.close()
-        self.assertEqual(n, 16, "deben cargarse los 16 ADRs (0000-0015)")
+        self.assertEqual(n, 17, "deben cargarse los 17 ADRs (0000-0016)")
 
     def test_adrs_nuevos_presentes(self):
         c = etl.conn()
@@ -74,7 +74,7 @@ class TestETLAdrs(DocsBase):
         c.commit()
         ids = {r[0] for r in c.execute("SELECT id FROM adrs")}
         c.close()
-        for adr in ("ADR-0012", "ADR-0013", "ADR-0014", "ADR-0015"):
+        for adr in ("ADR-0012", "ADR-0013", "ADR-0014", "ADR-0015", "ADR-0016"):
             self.assertIn(adr, ids, f"{adr} debe estar en state.db")
 
     def test_nf_descripciones_sin_truncar(self):

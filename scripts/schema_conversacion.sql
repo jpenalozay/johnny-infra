@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS memoria.telegram_topic_bindings (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (chat_id, thread_id)
 );
+-- Un topic = un scope ÚNICO: dos topics no pueden compartir (project_id, area_id) y mezclar
+-- memoria durable (cierra la colisión de slug entre nombres distintos).
+ALTER TABLE memoria.telegram_topic_bindings DROP CONSTRAINT IF EXISTS uq_topic_bind_scope;
+ALTER TABLE memoria.telegram_topic_bindings ADD CONSTRAINT uq_topic_bind_scope UNIQUE (project_id, area_id);
 
 -- Limpiar firmas obsoletas (ADR-0016 amplía la clave a chat_id; sin esto quedarían overloads viejos).
 DROP FUNCTION IF EXISTS memoria.leer_conversacion(TEXT, INT);
@@ -114,6 +118,7 @@ ALTER TABLE memoria.telegram_topic_bindings FORCE ROW LEVEL SECURITY;
 -- UNIQUE para upsert atómico (cierra el race de conversaciones duplicadas).
 -- Clave completa (chat_id, project_id, area_id, thread_id): dos grupos con el mismo thread_id,
 -- o dos proyectos con el mismo area+thread, NO se mezclan.
+ALTER TABLE memoria.conversaciones DROP CONSTRAINT IF EXISTS uq_conv_chat_area_thread;
 ALTER TABLE memoria.conversaciones
     ADD CONSTRAINT uq_conv_chat_area_thread UNIQUE (chat_id, project_id, area_id, thread_id);
 
@@ -227,5 +232,33 @@ BEGIN
             area_id    = EXCLUDED.area_id,
             topic_name = EXCLUDED.topic_name,
             updated_at = now();
+END;
+$$;
+
+-- Auto-binding atómico (ADR-0016): INSERT solo si (chat_id, thread_id) no existe. El primero gana
+-- y nunca hace last-writer-wins sobre area_id — cierra la carrera del primer mensaje concurrente.
+CREATE OR REPLACE FUNCTION memoria.bind_topic_if_absent(
+    p_chat_id    BIGINT,
+    p_thread_id  BIGINT,
+    p_topic_name TEXT,
+    p_project_id TEXT,
+    p_area_id    TEXT
+)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+    r memoria.identidades%ROWTYPE;
+BEGIN
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'identidad no mapeada (fail-closed)';
+    END IF;
+    IF NOT r.es_root THEN
+        IF NOT (p_area_id = ANY(r.area_ids)) OR p_project_id <> r.project_id THEN
+            RAISE EXCEPTION 'área/proyecto no autorizado para esta identidad';
+        END IF;
+    END IF;
+    INSERT INTO memoria.telegram_topic_bindings (chat_id, thread_id, project_id, area_id, topic_name)
+    VALUES (p_chat_id, p_thread_id, p_project_id, p_area_id, p_topic_name)
+    ON CONFLICT (chat_id, thread_id) DO NOTHING;
 END;
 $$;
