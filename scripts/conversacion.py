@@ -369,6 +369,33 @@ def add_telegram(chat_id: int, thread_id: int, contenido: str, rol: str = "user"
     add(contenido, sub, str(thread_id), area, "telegram", rol, chat_id=chat_id, project_id=proj)
 
 
+def cleanup_tests(real_chat_ids: list[int]) -> int:
+    """Limpia bindings y conversaciones de chats de PRUEBA (uuid aleatorios), dejando los reales.
+
+    Fail-closed: solo borra chats cuyo chat_id NO esté en real_chat_ids. Devuelve el nº de
+    conversaciones + bindings eliminados. La memoria durable (entidades/chunks) no se toca:
+    los hechos extraídos de tests viven bajo project/área de prueba, no se mezclan.
+    """
+    if not real_chat_ids:
+        print("[warn] sin real_chat_ids; no se borra nada (fail-closed)", file=sys.stderr)
+        return 0
+    ph = ",".join(str(c) for c in real_chat_ids)
+    with psycopg.connect(ADMIN_CONN, autocommit=True) as conn:
+        # eliminar mensajes de conversaciones de chats de prueba, luego las conversaciones, luego bindings
+        n_msg = conn.execute(
+            f"DELETE FROM memoria.mensajes WHERE conversacion_id IN "
+            f"(SELECT id FROM memoria.conversaciones WHERE chat_id NOT IN ({ph}))"
+        ).rowcount
+        n_conv = conn.execute(
+            f"DELETE FROM memoria.conversaciones WHERE chat_id NOT IN ({ph})"
+        ).rowcount
+        n_bind = conn.execute(
+            f"DELETE FROM memoria.telegram_topic_bindings WHERE chat_id NOT IN ({ph})"
+        ).rowcount
+    print(f"[ok] cleanup: {n_msg} mensajes, {n_conv} conversaciones, {n_bind} bindings de prueba eliminados")
+    return n_conv + n_bind
+
+
 def stats() -> None:
     with psycopg.connect(ADMIN_CONN, autocommit=True) as conn:
         n_conv = conn.execute("SELECT COUNT(*) FROM memoria.conversaciones").fetchone()[0]
@@ -384,7 +411,7 @@ def stats() -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["init", "add", "read", "stats",
-                                    "add-telegram", "resolve-topic", "bind-topic"])
+                                    "add-telegram", "resolve-topic", "bind-topic", "cleanup-tests"])
     ap.add_argument("contenido", nargs="?", default="")
     ap.add_argument("--sub", default="yony")
     ap.add_argument("--thread", default="default")
@@ -395,6 +422,8 @@ def main() -> int:
     ap.add_argument("--chat", type=int, default=0)
     ap.add_argument("--name", type=str, default=None)
     ap.add_argument("--project", type=str, default=None)
+    ap.add_argument("--keep-chat", type=int, action="append", default=None,
+                    help="chat_id real a conservar (repetible) en cleanup-tests")
     args = ap.parse_args()
 
     if args.cmd == "init":
@@ -411,6 +440,8 @@ def main() -> int:
         print(r if r is not None else "SIN binding (fail-closed)")
     elif args.cmd == "bind-topic":
         ensure_topic_binding(args.chat, args.thread, args.name, args.sub)
+    elif args.cmd == "cleanup-tests":
+        cleanup_tests(args.keep_chat or [])
     elif args.cmd == "stats":
         stats()
     return 0

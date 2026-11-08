@@ -50,6 +50,7 @@ SUITES = [
     ("test_regresiones_fix.py", True),
     ("test_telegram_topics.py", True),
     ("test_seguridad_final.py", True),
+    ("test_gateway_memoria.py", True),
     ("test_memoria_sota.py", True),
     ("test_integracion_cross_capa_cierre.py", True),
     ("test_integracion.py", True),
