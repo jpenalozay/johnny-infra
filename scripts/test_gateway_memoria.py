@@ -207,5 +207,28 @@ class TestDrainConcurrente(unittest.TestCase):
                 hook._run_add_turn = orig_run
 
 
+class TestSubprocessEnv(unittest.TestCase):
+    """El subproceso no debe heredar PYTHONPATH/VIRTUAL_ENV del gateway (rompe numpy ABI)."""
+
+    def test_limpia_pythonpath_y_virtualenv(self):
+        import os as _os
+        if not HOOK_PATH.exists():
+            self.skipTest("hook no presente")
+        hook = _load_hook()
+        _os.environ["PYTHONPATH"] = "/tmp/fake-gateway-site"
+        _os.environ["VIRTUAL_ENV"] = "/tmp/fake-gateway-venv"
+        _os.environ["PYTHONHOME"] = "/tmp/fake"
+        try:
+            env = hook._subprocess_env({"MEMORIA_DATABASE_URL": "x"})
+        finally:
+            for k in ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME"):
+                _os.environ.pop(k, None)
+        self.assertNotIn("PYTHONPATH", env, "PYTHONPATH del gateway rompe numpy en el venv 3.12")
+        self.assertNotIn("VIRTUAL_ENV", env)
+        self.assertNotIn("PYTHONHOME", env)
+        self.assertEqual(env["MEMORIA_DATABASE_URL"], "x", "las vars extra deben conservarse")
+        self.assertIn("PATH", env, "PATH se conserva para resolver binarios")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
