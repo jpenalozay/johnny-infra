@@ -378,6 +378,8 @@ def add_turn_telegram(chat_id: int, thread_id: int, user_msg: str, assistant_msg
     (user → assistant): evita el turno incompleto/desordenado de dos invocaciones separadas.
     Devuelve (project_id, area_id) del binding.
     """
+    if not user_msg.strip() and not assistant_msg.strip():
+        return ("", "")  # sin turno: no crear conversación vacía
     proj, area = ensure_topic_binding(chat_id, thread_id, topic_name, sub)
     tid = str(thread_id)
     # atómico: add_turn_mensaje inserta user + assistant en UNA transacción (rollback si falla uno)
