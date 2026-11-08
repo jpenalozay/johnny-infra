@@ -153,6 +153,45 @@ BEGIN
 END;
 $$;
 
+-- Turno ATÓMICO (ADR-0016): persiste user + assistant en UNA sola transacción. Si falla el
+-- segundo write, se revierte TODO (sin turnos parciales ni duplicados en retry).
+CREATE OR REPLACE FUNCTION memoria.add_turn_mensaje(
+    p_chat_id    BIGINT,
+    p_area_id    TEXT, p_project_id TEXT, p_thread_id TEXT, p_canal TEXT,
+    p_user_contenido TEXT, p_user_emb vector,
+    p_asst_contenido TEXT, p_asst_emb vector
+)
+RETURNS VOID LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+    r memoria.identidades%ROWTYPE;
+    cid BIGINT;
+BEGIN
+    SELECT * INTO r FROM memoria.identidades WHERE db_role = session_user;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'identidad no mapeada (fail-closed)';
+    END IF;
+    IF NOT r.es_root THEN
+        IF NOT (p_area_id = ANY(r.area_ids)) OR p_project_id <> r.project_id THEN
+            RAISE EXCEPTION 'área/proyecto no autorizado para esta identidad';
+        END IF;
+    END IF;
+    INSERT INTO memoria.conversaciones (chat_id, area_id, project_id, canal, thread_id)
+    VALUES (p_chat_id, p_area_id, p_project_id, p_canal, p_thread_id)
+    ON CONFLICT (chat_id, project_id, area_id, thread_id) DO NOTHING;
+    SELECT id INTO cid FROM memoria.conversaciones
+    WHERE chat_id = p_chat_id AND project_id = p_project_id
+      AND area_id = p_area_id AND thread_id = p_thread_id;
+    IF p_user_contenido IS NOT NULL AND p_user_contenido <> '' THEN
+        INSERT INTO memoria.mensajes (conversacion_id, rol, contenido, embedding)
+        VALUES (cid, 'user', p_user_contenido, p_user_emb);
+    END IF;
+    IF p_asst_contenido IS NOT NULL AND p_asst_contenido <> '' THEN
+        INSERT INTO memoria.mensajes (conversacion_id, rol, contenido, embedding)
+        VALUES (cid, 'assistant', p_asst_contenido, p_asst_emb);
+    END IF;
+END;
+$$;
+
 -- Consolidación (summarización, SOTA Letta/Redis "FIFO + recursive summary"): guarda el
 -- resumen de la conversación y marca como consolidados EXACTAMENTE los mensajes con ts <= p_hasta_ts.
 -- Clave completa (chat_id, project_id, area_id, thread_id) también para root.

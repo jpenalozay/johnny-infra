@@ -138,6 +138,7 @@ def init() -> None:
             role = _db_role(sub)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.leer_conversacion(bigint, text, text, text, int) TO " + role)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.add_mensaje(bigint, text, text, text, text, text, text, vector) TO " + role)
+            conn.execute("GRANT EXECUTE ON FUNCTION memoria.add_turn_mensaje(bigint, text, text, text, text, text, vector, text, vector) TO " + role)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.set_resumen(bigint, text, text, timestamptz, text, text) TO " + role)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.resolve_topic_binding(bigint, bigint) TO " + role)
             conn.execute("GRANT EXECUTE ON FUNCTION memoria.bind_topic(bigint, bigint, text, text, text) TO " + role)
@@ -379,15 +380,15 @@ def add_turn_telegram(chat_id: int, thread_id: int, user_msg: str, assistant_msg
     """
     proj, area = ensure_topic_binding(chat_id, thread_id, topic_name, sub)
     tid = str(thread_id)
+    # atómico: add_turn_mensaje inserta user + assistant en UNA transacción (rollback si falla uno)
+    emb_user = list(_get_model().embed([user_msg]))[0].tolist() if user_msg else None
+    emb_asst = list(_get_model().embed([assistant_msg]))[0].tolist() if assistant_msg else None
     with _conn(sub) as conn:
-        for contenido, rol in ((user_msg, "user"), (assistant_msg, "assistant")):
-            if not contenido:
-                continue
-            emb = list(_get_model().embed([contenido]))[0].tolist()
-            conn.execute(
-                "SELECT memoria.add_mensaje(%s, %s, %s, %s, %s, %s, %s, %s::vector)",
-                (chat_id, area, proj, tid, "telegram", rol, contenido, emb),
-            )
+        conn.execute(
+            "SELECT memoria.add_turn_mensaje(%s, %s, %s, %s, %s, %s, %s::vector, %s, %s::vector)",
+            (chat_id, area, proj, tid, "telegram",
+             user_msg or "", emb_user, assistant_msg or "", emb_asst),
+        )
     # Valkey write-through (derivado, fire-and-forget; Postgres ya es la verdad)
     try:
         v = _valkey()

@@ -107,6 +107,37 @@ class TestHookFiltering(unittest.TestCase):
                                        "chat_id": "abc", "thread_id": "xyz", "message": "x"})
 
 
+class TestTurnoAtomico(unittest.TestCase):
+    def _yony_conn(self):
+        role = "memoria_yony"
+        pw = memoria._role_passwords()[role]
+        return psycopg.connect(f"postgresql://{role}:{pw}@127.0.0.1:5432/irene", autocommit=True)
+
+    def test_add_turn_mensaje_es_atomico(self):
+        """Si falla el write del assistant, NO debe quedar user parcial (transacción única)."""
+        import uuid
+        chat = -abs(int(uuid.uuid4().hex[:15], 16))
+        tid = abs(int(uuid.uuid4().hex[:15], 16))
+        # binding del topic
+        conversacion.ensure_topic_binding(chat, tid, "T")
+        # forzar fallo en el assistant con un vector de DIMENSIÓN incorrecta (10 en vez de 384):
+        # el INSERT del user es válido, el del assistant falla → rollback de TODA la transacción.
+        with self._yony_conn() as c:
+            with self.assertRaises(Exception):
+                c.execute(
+                    "SELECT memoria.add_turn_mensaje(%s, %s, 'telegram', %s, 'telegram', "
+                    "'user-msg', %s::vector, 'asst-msg', %s::vector)",
+                    (chat, f"tg-{chat}-{tid}", str(tid), [0.01] * 384, [0.01] * 10),
+                )
+        # verificar que NO quedó user parcial
+        with psycopg.connect(memoria.ADMIN_CONN, autocommit=True) as c:
+            n = c.execute(
+                "SELECT COUNT(*) FROM memoria.mensajes m JOIN memoria.conversaciones co ON co.id=m.conversacion_id "
+                "WHERE co.chat_id=%s AND co.thread_id=%s", (chat, str(tid)),
+            ).fetchone()[0]
+        self.assertEqual(n, 0, "un turno con write fallido no debe dejar mensajes parciales")
+
+
 class TestCleanupTests(unittest.TestCase):
     def test_cleanup_sin_real_ids_fail_closed(self):
         # sin --keep-chat no borra nada
