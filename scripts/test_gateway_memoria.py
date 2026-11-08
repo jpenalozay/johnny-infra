@@ -43,59 +43,61 @@ class TestHookFiltering(unittest.TestCase):
     def test_filtra_no_telegram(self):
         if self.hook is None:
             self.skipTest("hook no presente")
-        # handler no debe llamar a _run_add_telegram para plataformas no-telegram
+        # handler no debe llamar a _run_add_turn para plataformas no-telegram
         calls = []
-        orig = self.hook._run_add_telegram
-        self.hook._run_add_telegram = lambda *a, **k: calls.append(a) or True
+        orig = self.hook._run_add_turn
+        self.hook._run_add_turn = lambda *a, **k: calls.append(a) or True
         try:
             self.hook.handle("agent:end", {"platform": "discord", "chat_type": "group",
                                            "chat_id": "-1", "thread_id": "1", "message": "x"})
         finally:
-            self.hook._run_add_telegram = orig
+            self.hook._run_add_turn = orig
         self.assertEqual(calls, [], "no debe persistir plataformas no-Telegram")
 
     def test_filtra_dm(self):
         if self.hook is None:
             self.skipTest("hook no presente")
         calls = []
-        orig = self.hook._run_add_telegram
-        self.hook._run_add_telegram = lambda *a, **k: calls.append(a) or True
+        orig = self.hook._run_add_turn
+        self.hook._run_add_turn = lambda *a, **k: calls.append(a) or True
         try:
             self.hook.handle("agent:end", {"platform": "telegram", "chat_type": "dm",
                                            "chat_id": "957410731", "thread_id": "", "message": "x"})
         finally:
-            self.hook._run_add_telegram = orig
+            self.hook._run_add_turn = orig
         self.assertEqual(calls, [], "no debe persistir DM (chat privado, no grupo de temas)")
 
     def test_filtra_evento_distinto(self):
         if self.hook is None:
             self.skipTest("hook no presente")
         calls = []
-        orig = self.hook._run_add_telegram
-        self.hook._run_add_telegram = lambda *a, **k: calls.append(a) or True
+        orig = self.hook._run_add_turn
+        self.hook._run_add_turn = lambda *a, **k: calls.append(a) or True
         try:
             self.hook.handle("agent:start", {"platform": "telegram", "chat_type": "group",
                                              "chat_id": "-1", "thread_id": "1", "message": "x"})
         finally:
-            self.hook._run_add_telegram = orig
+            self.hook._run_add_turn = orig
         self.assertEqual(calls, [], "solo debe actuar en agent:end")
 
     def test_persiste_grupo(self):
         if self.hook is None:
             self.skipTest("hook no presente")
         calls = []
-        orig = self.hook._run_add_telegram
-        self.hook._run_add_telegram = lambda *a, **k: calls.append(a) or True
+        orig = self.hook._run_add_turn
+        self.hook._run_add_turn = lambda *a, **k: calls.append(a) or True
         try:
             self.hook.handle("agent:end", {"platform": "telegram", "chat_type": "group",
                                            "chat_id": "-1004324203673", "thread_id": "4",
                                            "message": "hola", "response": "respuesta"})
         finally:
-            self.hook._run_add_telegram = orig
-        self.assertEqual(len(calls), 2, "debe persistir mensaje usuario + respuesta assistant")
-        # _run_add_telegram(chat_id, thread_id, contenido, rol, topic_name): rol = índice 3
-        self.assertEqual(calls[0][3], "user")
-        self.assertEqual(calls[1][3], "assistant")
+            self.hook._run_add_turn = orig
+        self.assertEqual(len(calls), 1, "debe persistir el turno en UNA sola llamada")
+        # _run_add_turn(chat_id, thread_id, user_msg, assistant_msg, topic_name)
+        self.assertEqual(calls[0][0], -1004324203673)
+        self.assertEqual(calls[0][1], 4)
+        self.assertEqual(calls[0][2], "hola")
+        self.assertEqual(calls[0][3], "respuesta")
 
     def test_ids_no_numericos_no_crash(self):
         if self.hook is None:

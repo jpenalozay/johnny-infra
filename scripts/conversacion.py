@@ -369,6 +369,43 @@ def add_telegram(chat_id: int, thread_id: int, contenido: str, rol: str = "user"
     add(contenido, sub, str(thread_id), area, "telegram", rol, chat_id=chat_id, project_id=proj)
 
 
+def add_turn_telegram(chat_id: int, thread_id: int, user_msg: str, assistant_msg: str,
+                      topic_name: str | None = None, sub: str = "yony") -> tuple[str, str]:
+    """Persiste un TURNO completo (user + assistant) en una sola operación lógica.
+
+    Resuelve el binding UNA vez y escribe ambos mensajes en la MISMA conexión, en orden
+    (user → assistant): evita el turno incompleto/desordenado de dos invocaciones separadas.
+    Devuelve (project_id, area_id) del binding.
+    """
+    proj, area = ensure_topic_binding(chat_id, thread_id, topic_name, sub)
+    tid = str(thread_id)
+    with _conn(sub) as conn:
+        for contenido, rol in ((user_msg, "user"), (assistant_msg, "assistant")):
+            if not contenido:
+                continue
+            emb = list(_get_model().embed([contenido]))[0].tolist()
+            conn.execute(
+                "SELECT memoria.add_mensaje(%s, %s, %s, %s, %s, %s, %s, %s::vector)",
+                (chat_id, area, proj, tid, "telegram", rol, contenido, emb),
+            )
+    # Valkey write-through (derivado, fire-and-forget; Postgres ya es la verdad)
+    try:
+        v = _valkey()
+        key = _vkey(chat_id, proj, area, tid)
+        for contenido, rol in ((user_msg, "user"), (assistant_msg, "assistant")):
+            if not contenido:
+                continue
+            ts = str(time.time())
+            v.rpush(key, json.dumps({"rol": rol, "contenido": contenido, "ts": ts,
+                                     "mac": _signar(rol, contenido, ts)}))
+        v.ltrim(key, -50, -1)
+        v.expire(key, WORKING_TTL)
+    except Exception as e:
+        print(f"[warn] valkey no disponible (mensaje seguro en Postgres): {e}")
+    print(f"[ok] turno persistido en tema {tid} (área {area})")
+    return proj, area
+
+
 def cleanup_tests(real_chat_ids: list[int]) -> int:
     """Limpia bindings y conversaciones de chats de PRUEBA (uuid aleatorios), dejando los reales.
 
@@ -411,7 +448,7 @@ def stats() -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["init", "add", "read", "stats",
-                                    "add-telegram", "resolve-topic", "bind-topic", "cleanup-tests"])
+                                    "add-telegram", "add-turn-telegram", "resolve-topic", "bind-topic", "cleanup-tests"])
     ap.add_argument("contenido", nargs="?", default="")
     ap.add_argument("--sub", default="yony")
     ap.add_argument("--thread", default="default")
@@ -424,6 +461,8 @@ def main() -> int:
     ap.add_argument("--project", type=str, default=None)
     ap.add_argument("--keep-chat", type=int, action="append", default=None,
                     help="chat_id real a conservar (repetible) en cleanup-tests")
+    ap.add_argument("--assistant", type=str, default=None,
+                    help="mensaje del assistant (para add-turn-telegram)")
     args = ap.parse_args()
 
     if args.cmd == "init":
@@ -435,6 +474,8 @@ def main() -> int:
         read(args.sub, args.thread, args.area, chat_id=args.chat, project_id=args.project)
     elif args.cmd == "add-telegram":
         add_telegram(args.chat, args.thread, args.contenido, args.rol, args.name, args.sub)
+    elif args.cmd == "add-turn-telegram":
+        add_turn_telegram(args.chat, args.thread, args.contenido, args.assistant or "", args.name, args.sub)
     elif args.cmd == "resolve-topic":
         r = resolve_topic(args.chat, args.thread, args.sub)
         print(r if r is not None else "SIN binding (fail-closed)")
