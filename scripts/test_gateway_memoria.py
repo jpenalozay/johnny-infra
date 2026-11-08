@@ -230,5 +230,28 @@ class TestSubprocessEnv(unittest.TestCase):
         self.assertIn("PATH", env, "PATH se conserva para resolver binarios")
 
 
+class TestTurnoVoz(unittest.TestCase):
+    """add_turn_voice persiste en el área dedicada 'voz-johnny-orb' (canal voz)."""
+
+    def test_vacio_no_persiste(self):
+        self.assertEqual(conversacion.add_turn_voice("", ""), ("", ""))
+
+    def test_persiste_user_y_assistant(self):
+        import uuid
+        u = f"pregunta-voz-{uuid.uuid4().hex[:8]}"
+        a = f"respuesta-voz-{uuid.uuid4().hex[:8]}"
+        proj, area = conversacion.add_turn_voice(u, a)
+        self.assertEqual(area, "voz-johnny-orb")
+        with psycopg.connect(memoria.ADMIN_CONN, autocommit=True) as c:
+            rows = c.execute(
+                "SELECT m.rol, m.contenido FROM memoria.mensajes m "
+                "JOIN memoria.conversaciones co ON co.id=m.conversacion_id "
+                "WHERE co.area_id='voz-johnny-orb' AND m.contenido IN (%s, %s) ORDER BY m.ts",
+                (u, a),
+            ).fetchall()
+        self.assertEqual([r[0] for r in rows], ["user", "assistant"], "orden user→assistant")
+        self.assertEqual([r[1] for r in rows], [u, a])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

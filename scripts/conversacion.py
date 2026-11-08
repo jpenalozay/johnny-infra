@@ -411,6 +411,45 @@ def add_turn_telegram(chat_id: int, thread_id: int, user_msg: str, assistant_msg
     return proj, area
 
 
+def add_turn_voice(user_msg: str, assistant_msg: str, sub: str = "yony") -> tuple[str, str]:
+    """Persiste un turno de VOZ (johnny-orb) en su área dedicada de la memoria unificada.
+
+    Canal aparte de Telegram (ADR-0016 se extiende): chat_id=0, area 'voz-johnny-orb',
+    thread 'voz', project 'johnny'. Atómico (add_turn_mensaje) + write-through a Valkey.
+    Devuelve (project_id, area_id).
+    """
+    user_msg = (user_msg or "").strip()
+    assistant_msg = (assistant_msg or "").strip()
+    if not user_msg and not assistant_msg:
+        return ("", "")
+    project_id = "johnny"
+    area_id = "voz-johnny-orb"
+    tid = "voz"
+    emb_user = list(_get_model().embed([user_msg]))[0].tolist() if user_msg else None
+    emb_asst = list(_get_model().embed([assistant_msg]))[0].tolist() if assistant_msg else None
+    with _conn(sub) as conn:
+        conn.execute(
+            "SELECT memoria.add_turn_mensaje(%s, %s, %s, %s, %s, %s, %s::vector, %s, %s::vector)",
+            (0, area_id, project_id, tid, "voz",
+             user_msg or "", emb_user, assistant_msg or "", emb_asst),
+        )
+    try:
+        v = _valkey()
+        key = _vkey(0, project_id, area_id, tid)
+        for contenido, rol in ((user_msg, "user"), (assistant_msg, "assistant")):
+            if not contenido:
+                continue
+            ts = str(time.time())
+            v.rpush(key, json.dumps({"rol": rol, "contenido": contenido, "ts": ts,
+                                     "mac": _signar(rol, contenido, ts)}))
+        v.ltrim(key, -50, -1)
+        v.expire(key, WORKING_TTL)
+    except Exception as e:
+        print(f"[warn] valkey no disponible (mensaje seguro en Postgres): {e}")
+    print(f"[ok] turno de voz persistido (área {area_id})")
+    return project_id, area_id
+
+
 def cleanup_tests(real_chat_ids: list[int]) -> int:
     """Limpia bindings y conversaciones de chats de PRUEBA (uuid aleatorios), dejando los reales.
 
@@ -453,7 +492,8 @@ def stats() -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["init", "add", "read", "stats",
-                                    "add-telegram", "add-turn-telegram", "resolve-topic", "bind-topic", "cleanup-tests"])
+                                    "add-telegram", "add-turn-telegram", "add-turn-voice",
+                                    "resolve-topic", "bind-topic", "cleanup-tests"])
     ap.add_argument("contenido", nargs="?", default="")
     ap.add_argument("--sub", default="yony")
     ap.add_argument("--thread", default="default")
@@ -481,6 +521,8 @@ def main() -> int:
         add_telegram(args.chat, args.thread, args.contenido, args.rol, args.name, args.sub)
     elif args.cmd == "add-turn-telegram":
         add_turn_telegram(args.chat, args.thread, args.contenido, args.assistant or "", args.name, args.sub)
+    elif args.cmd == "add-turn-voice":
+        add_turn_voice(args.contenido, args.assistant or "", args.sub)
     elif args.cmd == "resolve-topic":
         r = resolve_topic(args.chat, args.thread, args.sub)
         print(r if r is not None else "SIN binding (fail-closed)")
