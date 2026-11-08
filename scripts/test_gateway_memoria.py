@@ -161,5 +161,51 @@ class TestCleanupTests(unittest.TestCase):
         self.assertEqual(n, 0, "el chat de prueba debe borrarse")
 
 
+class TestDrainConcurrente(unittest.TestCase):
+    """El drain del outbox no debe duplicar ni perder bajo concurrencia (rename atómico único)."""
+
+    def test_drain_concurrente_no_duplica(self):
+        import tempfile
+        import threading
+        import time as _time
+
+        if not HOOK_PATH.exists():
+            self.skipTest("hook no presente")
+        hook = _load_hook()
+
+        # outbox aislado en tmp + _run_add_turn fake que cuenta entregas
+        with tempfile.TemporaryDirectory() as td:
+            hook.OUTBOX = Path(td) / "outbox.jsonl"
+            entregas: list[int] = []
+            lock = threading.Lock()
+            orig_run = hook._run_add_turn
+
+            def fake_run(chat_id, thread_id, user_msg, assistant_msg, topic_name, write_outbox=True):
+                with lock:
+                    entregas.append(int(thread_id))
+                return True
+
+            hook._run_add_turn = fake_run
+            try:
+                for i in range(20):
+                    hook._write_outbox({"chat_id": -1, "thread_id": i,
+                                        "user_msg": f"u{i}", "assistant_msg": f"a{i}",
+                                        "topic_name": None, "ts": _time.time()})
+                res: list[int] = []
+
+                def worker():
+                    res.append(hook._drain_outbox())
+
+                t1 = threading.Thread(target=worker)
+                t2 = threading.Thread(target=worker)
+                t1.start(); t2.start(); t1.join(); t2.join()
+
+                self.assertEqual(sorted(entregas), list(range(20)),
+                                 f"cada payload debe entregarse UNA vez; entregas={sorted(entregas)}")
+                self.assertEqual(len(entregas), 20, "sin duplicados ni pérdidas bajo concurrencia")
+            finally:
+                hook._run_add_turn = orig_run
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
